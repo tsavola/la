@@ -175,7 +175,7 @@ func Main(config *Config) error {
 		}
 
 		for _, item := range response.Output {
-			fmt.Println(item.RawJSON())
+			// fmt.Println(item.RawJSON())
 
 			for _, i := range item.Content {
 				if i.Type == "output_text" {

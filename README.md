@@ -49,7 +49,7 @@ $ la store current time so that next session can find it
   when the next session loads the image.
 ```
 
-The prompt can also be read from stdin (enter Ctrl-D if writing it interactively):
+The prompt can also be read from stdin (enter Ctrl-D to terminate if writing interactively):
 
 ```
 $ echo previous session stored timestamp, find out what it was | la
