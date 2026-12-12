@@ -1,0 +1,227 @@
+// Copyright (c) 2026 Timo Savola
+// SPDX-License-Identifier: BSD-3-Clause
+
+package la
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+
+	"charm.land/glamour/v2"
+	"github.com/openai/openai-go/v4"
+	"github.com/openai/openai-go/v4/option"
+	"github.com/openai/openai-go/v4/responses"
+)
+
+const (
+	coreFile          = ".la.core"
+	defaultSBCL       = "sbcl"
+	defaultBubblewrap = "bwrap"
+)
+
+type Config struct {
+	Provider struct {
+		BaseURL string
+		APIKey  string
+	}
+
+	Model struct {
+		Name string
+	}
+
+	Reasoning struct {
+		Effort openai.ReasoningEffort
+	}
+
+	SBCL struct {
+		Command string
+	}
+
+	Bubblewrap struct {
+		Command    string
+		Options    []string
+		InitScript string
+	}
+
+	Glamour struct {
+		Style string
+	}
+}
+
+const instructions = `
+You are an agent. Do everything by writing Common Lisp (SBCL) expressions and evaluating them using the "codemode" tool. Enhance your capabilities by defining, modifying and replacing Common Lisp functions. Store, modify and retrieve information as Common Lisp data structures.
+
+Common Lisp expressions must explicitly print values for you to see. The result value isn't printed by default.
+`
+
+var tools = []responses.ToolUnionParam{{
+	OfFunction: &responses.FunctionToolParam{
+		Name:        "codemode",
+		Description: openai.String("Evaluate Common Lisp expression. Result is the text written to output."),
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"expression": map[string]string{
+					"type": "string",
+				},
+			},
+			"required": []string{"expression"},
+		},
+	},
+}}
+
+func Main(config *Config) error {
+	if config.SBCL.Command == "" {
+		config.SBCL.Command = defaultSBCL
+	}
+	if config.Bubblewrap.Command == "" {
+		config.Bubblewrap.Command = defaultBubblewrap
+	}
+
+	sbclScript := fmt.Sprintf("%s --core %s --noinform --non-interactive --eval '(eval (read))' --eval '(save-lisp-and-die \"%s\")'\n", config.SBCL.Command, coreFile, coreFile)
+
+	if config.Bubblewrap.InitScript != "" {
+		b, err := os.ReadFile(os.ExpandEnv(config.Bubblewrap.InitScript))
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		sbclScript = fmt.Sprintf("%s\n%s", b, sbclScript)
+	}
+
+	homedir := os.Getenv("HOME")
+
+	workdir, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+
+	bwrapOpts := append(append([]string{
+		"--die-with-parent",
+		"--unshare-all",
+		"--dev", "/dev",
+		"--proc", "/proc",
+		"--ro-bind", "/usr", "/usr",
+		"--symlink", "usr/bin", "/bin",
+		"--symlink", "usr/lib", "/lib",
+		"--symlink", "usr/lib64", "/lib64",
+		"--symlink", "usr/sbin", "/sbin",
+		"--dir", "/tmp",
+		"--dir", "/var/tmp",
+		"--dir", homedir,
+	}, config.Bubblewrap.Options...),
+		[]string{
+			"--bind", workdir, workdir,
+			"--chdir", workdir,
+			"/bin/sh", "-eu", "-c", sbclScript, "sh",
+		}...)
+
+	options := openai.DefaultClientOptions()
+	if config.Provider.BaseURL != "" {
+		options = append(options, option.WithBaseURL(config.Provider.BaseURL))
+	}
+	if config.Provider.APIKey != "" {
+		options = append(options, option.WithAPIKey(config.Provider.APIKey))
+	}
+	client := openai.NewClient(options...)
+
+	if _, err := os.Stat(coreFile); errors.Is(err, os.ErrNotExist) {
+		cmd := exec.Command(config.SBCL.Command, "--noinform", "--non-interactive", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", coreFile))
+		cmd.Stderr = os.Stderr
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	}
+
+	var text string
+	if len(flag.Args()) == 0 {
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		text = string(b)
+	} else {
+		text = strings.Join(flag.Args(), " ")
+	}
+
+	var input []responses.ResponseInputItemUnionParam
+
+	input = append(input, responses.ResponseInputItemUnionParam{
+		OfMessage: &responses.EasyInputMessageParam{
+			Role: responses.EasyInputMessageRoleUser,
+			Content: responses.EasyInputMessageContentUnionParam{
+				OfString: openai.String(text),
+			},
+		},
+	})
+
+	for {
+		response, err := client.Responses.New(context.Background(), responses.ResponseNewParams{
+			Model:        config.Model.Name,
+			Instructions: openai.String(instructions),
+			Tools:        tools,
+			Reasoning:    openai.ReasoningParam{Effort: config.Reasoning.Effort},
+			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: input},
+		})
+		if err != nil {
+			return err
+		}
+
+		for _, item := range response.Output {
+			fmt.Println(item.RawJSON())
+
+			for _, i := range item.Content {
+				if i.Type == "output_text" {
+					out, err := glamour.Render(i.Text, config.Glamour.Style)
+					if err != nil {
+						out = i.Text
+					}
+					fmt.Println(out)
+				}
+			}
+
+			var inputItem responses.ResponseInputItemUnionParam
+			if err := json.Unmarshal([]byte(item.RawJSON()), &inputItem); err != nil {
+				panic(err)
+			}
+			input = append(input, inputItem)
+		}
+
+		called := false
+
+		for _, item := range response.Output {
+			if call := item.AsFunctionCall(); item.Type == "function_call" && call.Name == "codemode" {
+				var args map[string]any
+				json.Unmarshal([]byte(call.Arguments), &args)
+
+				cmd := exec.Command(config.Bubblewrap.Command, bwrapOpts...)
+				cmd.Stdin = bytes.NewBufferString(fmt.Sprint(args["expression"]))
+				output, _ := cmd.CombinedOutput()
+
+				input = append(input, responses.ResponseInputItemUnionParam{
+					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+						CallID: openai.String(call.CallID),
+						Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
+							OfString: openai.String(string(output)),
+						},
+					},
+				})
+
+				called = true
+			}
+		}
+
+		if !called {
+			break
+		}
+	}
+
+	return nil
+}
