@@ -6,7 +6,7 @@ package la
 import (
 	"bytes"
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -23,6 +23,7 @@ import (
 
 const (
 	coreFile          = ".la.core"
+	sessionFile       = ".la.session"
 	defaultSBCL       = "sbcl"
 	defaultBubblewrap = "bwrap"
 )
@@ -54,6 +55,10 @@ type Config struct {
 	Glamour struct {
 		Style string
 	}
+}
+
+type session struct {
+	Messages []responses.ResponseInputItemUnionParam
 }
 
 const instructions = `
@@ -90,7 +95,7 @@ func Main(config *Config) error {
 
 	if config.Bubblewrap.InitScript != "" {
 		b, err := os.ReadFile(os.ExpandEnv(config.Bubblewrap.InitScript))
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		sbclScript = fmt.Sprintf("%s\n%s", b, sbclScript)
@@ -151,10 +156,18 @@ func Main(config *Config) error {
 		text = strings.Join(flag.Args(), " ")
 	}
 
-	var input []responses.ResponseInputItemUnionParam
+	var sess session
+	if b, err := os.ReadFile(sessionFile); err == nil {
+		if err := json.Unmarshal(b, &sess); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 
-	input = append(input, responses.ResponseInputItemUnionParam{
+	sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
 		OfMessage: &responses.EasyInputMessageParam{
+			Type: responses.EasyInputMessageTypeMessage,
 			Role: responses.EasyInputMessageRoleUser,
 			Content: responses.EasyInputMessageContentUnionParam{
 				OfString: openai.String(text),
@@ -162,16 +175,21 @@ func Main(config *Config) error {
 		},
 	})
 
+	var errs []error
+	save := false
+
+loop:
 	for {
 		response, err := client.Responses.New(context.Background(), responses.ResponseNewParams{
 			Model:        config.Model.Name,
 			Instructions: openai.String(instructions),
 			Tools:        tools,
 			Reasoning:    openai.ReasoningParam{Effort: config.Reasoning.Effort},
-			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: input},
+			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: sess.Messages},
 		})
 		if err != nil {
-			return err
+			errs = append(errs, err)
+			break
 		}
 
 		for _, item := range response.Output {
@@ -187,11 +205,15 @@ func Main(config *Config) error {
 				}
 			}
 
+			if item.Role == "" {
+				item.Role = "assistant"
+			}
+
 			var inputItem responses.ResponseInputItemUnionParam
 			if err := json.Unmarshal([]byte(item.RawJSON()), &inputItem); err != nil {
 				panic(err)
 			}
-			input = append(input, inputItem)
+			sess.Messages = append(sess.Messages, inputItem)
 		}
 
 		called := false
@@ -205,8 +227,9 @@ func Main(config *Config) error {
 				cmd.Stdin = bytes.NewBufferString(fmt.Sprint(args["expression"]))
 				output, _ := cmd.CombinedOutput()
 
-				input = append(input, responses.ResponseInputItemUnionParam{
+				sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
 					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
+						Type:   "function_call_output",
 						CallID: openai.String(call.CallID),
 						Output: responses.ResponseInputItemFunctionCallOutputOutputUnionParam{
 							OfString: openai.String(string(output)),
@@ -218,10 +241,22 @@ func Main(config *Config) error {
 			}
 		}
 
+		if len(response.Output) > 0 {
+			save = true
+		}
+
 		if !called {
 			break
 		}
 	}
 
-	return nil
+	if save {
+		if b, err := json.Marshal(sess); err != nil {
+			errs = append(errs, err)
+		} else if err := os.WriteFile(sessionFile, b, 0o644); err != nil {
+			errs = append(errs, err)
+		}
+	}
+
+	return errors.Join(errs...)
 }

@@ -1,6 +1,8 @@
 # `la`
 
-AI agent prototype. Based on Common Lisp evaluation (code mode), which does all the work. Each agent invocation takes one prompt, processes it, and exits. The lisp state persists across invocations (in file `.la.core` in the current working directory). LLM context persistence is not implemented yet.
+AI agent prototype. Based on Common Lisp evaluation which does all the work ("code mode"). Each agent invocation takes one prompt, processes it, and exits. The lisp state persists across invocations.
+
+Session state is stored in current working directory: LLM context (message history) in file `.la.session` and lisp state in file `.la.core`.
 
 The lisp evaluation is sandboxed with limited read-only access to operating system directories, and write access to the current working directory. Networking is disabled by default.
 
@@ -47,6 +49,12 @@ $ la store current time so that next session can find it
 
   The variable is persisted in the SBCL core image, so it will be available
   when the next session loads the image.
+```
+
+Reset session but keep lisp state:
+
+```
+$ rm .la.session
 ```
 
 The prompt can also be read from stdin (enter Ctrl-D to terminate if writing interactively):
