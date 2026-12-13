@@ -214,18 +214,6 @@ loop:
 		}
 
 		for _, item := range response.Output {
-			// fmt.Println(item.RawJSON())
-
-			for _, i := range item.Content {
-				if i.Type == "output_text" {
-					out, err := glamour.Render(i.Text, config.Glamour.Style)
-					if err != nil {
-						out = i.Text
-					}
-					fmt.Println(out)
-				}
-			}
-
 			if item.Role == "" {
 				item.Role = "assistant"
 			}
@@ -240,9 +228,25 @@ loop:
 		called := false
 
 		for _, item := range response.Output {
+			if item.Type == "reasoning" {
+				fmt.Println("Reasoning")
+			}
+
+			for _, i := range item.Content {
+				if i.Type == "output_text" {
+					out, err := glamour.Render(i.Text, config.Glamour.Style)
+					if err != nil {
+						out = i.Text
+					}
+					fmt.Println(out)
+				}
+			}
+
 			if call := item.AsFunctionCall(); item.Type == "function_call" && call.Name == "codemode" {
 				var args map[string]any
 				json.Unmarshal([]byte(call.Arguments), &args)
+
+				fmt.Printf("Evaluate: %s\n", args["expressions"])
 
 				var stdout, stderr bytes.Buffer
 
@@ -269,6 +273,7 @@ loop:
 				if err != nil {
 					panic(err)
 				}
+				fmt.Println("Result:", string(output))
 
 				sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
 					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
