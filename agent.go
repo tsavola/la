@@ -6,6 +6,7 @@ package la
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json/v2"
 	"errors"
 	"flag"
@@ -61,6 +62,11 @@ type session struct {
 	Messages []responses.ResponseInputItemUnionParam
 }
 
+type callResult struct {
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
+}
+
 const instructions = `
 You are an agent. Do everything by writing Common Lisp (SBCL) expressions and evaluating them using the "codemode" tool. Enhance your capabilities by defining, modifying and replacing Common Lisp functions. Store, modify and retrieve information as Common Lisp data structures.
 
@@ -70,18 +76,21 @@ Common Lisp expressions must explicitly print values for you to see. The result 
 var tools = []responses.ToolUnionParam{{
 	OfFunction: &responses.FunctionToolParam{
 		Name:        "codemode",
-		Description: openai.String("Evaluate Common Lisp expression. Result is the text written to output."),
+		Description: openai.String("Evaluates Common Lisp expressions inside progn form. Returns stdout and stderr."),
 		Parameters: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"expression": map[string]string{
+				"expressions": map[string]string{
 					"type": "string",
 				},
 			},
-			"required": []string{"expression"},
+			"required": []string{"expressions"},
 		},
 	},
 }}
+
+//go:embed codemode.lisp
+var codemodeLisp []byte
 
 func Main(config *Config) error {
 	if config.SBCL.Command == "" {
@@ -91,7 +100,7 @@ func Main(config *Config) error {
 		config.Bubblewrap.Command = defaultBubblewrap
 	}
 
-	sbclScript := fmt.Sprintf("%s --core %s --noinform --non-interactive --eval '(eval (read))' --eval '(save-lisp-and-die \"%s\")'\n", config.SBCL.Command, coreFile, coreFile)
+	sbclScript := fmt.Sprintf("%s --core %s --noinform --script /codemode.lisp\n", config.SBCL.Command, coreFile)
 
 	if config.Bubblewrap.InitScript != "" {
 		b, err := os.ReadFile(os.ExpandEnv(config.Bubblewrap.InitScript))
@@ -123,6 +132,7 @@ func Main(config *Config) error {
 		"--dir", homedir,
 	}, config.Bubblewrap.Options...),
 		[]string{
+			"--ro-bind-data", "3", "/codemode.lisp", // See SBCL invocation ExtraFiles.
 			"--bind", workdir, workdir,
 			"--chdir", workdir,
 			"/bin/sh", "-eu", "-c", sbclScript, "sh",
@@ -138,7 +148,7 @@ func Main(config *Config) error {
 	client := openai.NewClient(options...)
 
 	if _, err := os.Stat(coreFile); errors.Is(err, os.ErrNotExist) {
-		cmd := exec.Command(config.SBCL.Command, "--noinform", "--non-interactive", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", coreFile))
+		cmd := exec.Command(config.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", coreFile))
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			return err
@@ -162,6 +172,16 @@ func Main(config *Config) error {
 			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	codemodeFile, err := os.CreateTemp("", "codemode-*.lisp")
+	if err != nil {
+		return err
+	}
+	defer codemodeFile.Close()
+	_ = os.Remove(codemodeFile.Name()) // Just need the file descriptor.
+	if _, err := codemodeFile.Write(codemodeLisp); err != nil {
 		return err
 	}
 
@@ -223,9 +243,31 @@ loop:
 				var args map[string]any
 				json.Unmarshal([]byte(call.Arguments), &args)
 
+				var stdout, stderr bytes.Buffer
+
 				cmd := exec.Command(config.Bubblewrap.Command, bwrapOpts...)
-				cmd.Stdin = bytes.NewBufferString(fmt.Sprint(args["expression"]))
-				output, _ := cmd.CombinedOutput()
+				cmd.Stdin = bytes.NewBufferString(fmt.Sprintf("(progn %s)", args["expressions"]))
+				cmd.Stdout = &stdout
+				cmd.Stderr = &stderr
+
+				if _, err := codemodeFile.Seek(0, io.SeekStart); err != nil {
+					errs = append(errs, err)
+					break loop
+				}
+				cmd.ExtraFiles = []*os.File{codemodeFile}
+
+				if err := cmd.Run(); err != nil {
+					errs = append(errs, err)
+					break loop
+				}
+
+				output, err := json.Marshal(&callResult{
+					Stdout: stdout.String(),
+					Stderr: stderr.String(),
+				})
+				if err != nil {
+					panic(err)
+				}
 
 				sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
 					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
