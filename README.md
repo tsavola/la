@@ -98,7 +98,7 @@ Example `~/.config/la/config.toml`:
 baseurl = "http://127.0.0.1:8080"
 
 [model]
-name = "unsloth/Qwen4-35B-A3B-GGUF"
+name = "unsloth/Qwen4-35B-A3B-GGUF:Q4_K_M"
 
 [reasoning]
 effort = "low"
