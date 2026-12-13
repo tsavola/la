@@ -122,6 +122,7 @@ func Main(config *Config) error {
 		"--unshare-all",
 		"--dev", "/dev",
 		"--proc", "/proc",
+		"--ro-bind", "/etc/localtime", "/etc/localtime",
 		"--ro-bind", "/usr", "/usr",
 		"--symlink", "usr/bin", "/bin",
 		"--symlink", "usr/lib", "/lib",
