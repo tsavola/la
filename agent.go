@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"unicode/utf8"
 
 	"charm.land/glamour/v2"
 	"github.com/openai/openai-go/v4"
@@ -27,6 +28,7 @@ const (
 	sessionFile       = ".la.session"
 	defaultSBCL       = "sbcl"
 	defaultBubblewrap = "bwrap"
+	stdoutLimit       = 1000
 )
 
 type Config struct {
@@ -74,7 +76,7 @@ You are an agent. Do agentic tasks by writing Common Lisp (SBCL) expressions and
 
 Your agent sandbox has write access only to the current directory. It is for project result artifacts, not temporary files. Use the persistent Lisp state for intermediate information.
 
-You must conserve output tokens and your context: take benefit of the Lisp state and the homoiconic nature of Lisp. Call the codemodel tool with short Lisp expressions to do incremental edits of agent state and functionality. Extract only the information you need to see by printing specific values in Lisp expressions.
+You must conserve output tokens and your context: take benefit of the Lisp state and the homoiconic nature of Lisp. Call the codemodel tool with short Lisp expressions to do incremental edits of agent state and functionality. Extract only the information you need to see by printing specific values in Lisp expressions. Long output will be truncated. Take advantage of last value variables *, ** and *** to refer to previous evaluation results.
 
 These instructions apply only to the codemode tool expressions. The requirements of the project artifacts are distinct from the codemode tool usage while working on the project.
 `
@@ -277,8 +279,22 @@ loop:
 					break loop
 				}
 
+				stdoutText := stdout.String()
+				if n := utf8.RuneCountInString(stdoutText); n > stdoutLimit {
+					end := stdoutLimit
+					for end < n && stdoutText[end-1]&0x80 == 0x80 { // Advance until end of UTF-8 rune.
+						end++
+					}
+					stdoutText = stdoutText[:end]
+
+					if stderr.Len() > 0 {
+						stderr.WriteString("\n\n")
+					}
+					fmt.Fprintf(&stderr, "stdout was truncated from %d to %d characters", n, end)
+				}
+
 				output, err := json.Marshal(&callResult{
-					Stdout: stdout.String(),
+					Stdout: stdoutText,
 					Stderr: stderr.String(),
 				})
 				if err != nil {
