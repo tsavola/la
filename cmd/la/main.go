@@ -27,12 +27,21 @@ func main() {
 	}
 
 	flag.Var(confi.Assigner(config), "c", "set config keys (path.to.key=value)")
+	quiet := flag.Bool("q", false, "less verbosity")
+	verbose := flag.Bool("v", false, "more verbosity")
 	flag.Usage = confi.FlagUsage(nil, config)
 	flag.Parse()
 
 	if config.Provider.BaseURL == "" && config.Provider.APIKey == "" {
 		fmt.Fprintln(os.Stderr, "provider.baseurl or provider.apikey must be set")
 		os.Exit(2)
+	}
+
+	if *quiet {
+		config.Verbosity--
+	}
+	if *verbose {
+		config.Verbosity++
 	}
 
 	if err := la.Main(config); err != nil {

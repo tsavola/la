@@ -30,6 +30,8 @@ const (
 )
 
 type Config struct {
+	Verbosity int // -1 = quiet, 1 = verbose.
+
 	Provider struct {
 		BaseURL string
 		APIKey  string
@@ -228,7 +230,7 @@ loop:
 		called := false
 
 		for _, item := range response.Output {
-			if item.Type == "reasoning" {
+			if item.Type == "reasoning" && config.Verbosity >= 0 {
 				fmt.Println("Reasoning")
 			}
 
@@ -246,7 +248,11 @@ loop:
 				var args map[string]any
 				json.Unmarshal([]byte(call.Arguments), &args)
 
-				fmt.Printf("Evaluate: %s\n", args["expressions"])
+				if config.Verbosity == 0 {
+					fmt.Println("Evaluation")
+				} else if config.Verbosity >= 1 {
+					fmt.Printf("Evaluate: %s\n", args["expressions"])
+				}
 
 				var stdout, stderr bytes.Buffer
 
@@ -274,7 +280,9 @@ loop:
 				if err != nil {
 					panic(err)
 				}
-				fmt.Println("Result:", string(output))
+				if config.Verbosity >= 1 {
+					fmt.Println("Result:", string(output))
+				}
 
 				sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
 					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
