@@ -262,6 +262,7 @@ loop:
 				cmd.ExtraFiles = []*os.File{codemodeFile}
 
 				if err := cmd.Run(); err != nil {
+					io.Copy(os.Stderr, &stderr)
 					errs = append(errs, err)
 					break loop
 				}
