@@ -236,9 +236,9 @@ loop:
 				if i.Type == "output_text" {
 					out, err := glamour.Render(i.Text, config.Glamour.Style)
 					if err != nil {
-						out = i.Text
+						out = i.Text + "\n"
 					}
-					fmt.Println(out)
+					fmt.Print(out)
 				}
 			}
 
