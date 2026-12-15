@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/openai/openai-go/v4"
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/responses"
+	"golang.org/x/term"
 )
 
 const (
@@ -117,6 +119,15 @@ func Main(config *Config) error {
 		}
 		sbclScript = fmt.Sprintf("%s\n%s", b, sbclScript)
 	}
+
+	width, _, err := term.GetSize(int(os.Stdout.Fd()))
+	if err != nil || width < 5 {
+		width = 80
+	}
+	suffixlen := (width - 3) / 2
+	prefixlen := width - 3 - suffixlen
+	newline := regexp.MustCompile(`\n`)
+	multispace := regexp.MustCompile(`\s\s+`)
 
 	homedir := os.Getenv("HOME")
 
@@ -253,9 +264,31 @@ loop:
 			if call := item.AsFunctionCall(); item.Type == "function_call" && call.Name == "codemode" {
 				var args map[string]any
 				json.Unmarshal([]byte(call.Arguments), &args)
+				exprs := fmt.Sprint(args["expressions"])
 
 				if config.Verbosity == 0 {
-					fmt.Println("Evaluation")
+					e := newline.ReplaceAllString(exprs, " ")
+					e = multispace.ReplaceAllString(e, " ")
+					n := utf8.RuneCountInString(e)
+					if n < width {
+						fmt.Println(e)
+					} else {
+						for i, c := range e {
+							switch {
+							case i < prefixlen:
+								fmt.Printf("%c", c)
+							case i == prefixlen:
+								fmt.Print(" ")
+							case i == prefixlen+1:
+								fmt.Print("…")
+							case i == prefixlen+2:
+								fmt.Print(" ")
+							case i >= n-suffixlen:
+								fmt.Printf("%c", c)
+							}
+						}
+						fmt.Println()
+					}
 				} else if config.Verbosity >= 1 {
 					fmt.Printf("Evaluate: %s\n", args["expressions"])
 				}
@@ -263,7 +296,7 @@ loop:
 				var stdout, stderr bytes.Buffer
 
 				cmd := exec.Command(config.Bubblewrap.Command, bwrapOpts...)
-				cmd.Stdin = bytes.NewBufferString(fmt.Sprintf("(progn %s)", args["expressions"]))
+				cmd.Stdin = bytes.NewBufferString(fmt.Sprintf("(progn %s)", exprs))
 				cmd.Stdout = &stdout
 				cmd.Stderr = &stderr
 
