@@ -31,7 +31,7 @@ const (
 	sessionFile       = ".la.session"
 	defaultSBCL       = "sbcl"
 	defaultBubblewrap = "bwrap"
-	stdoutLimit       = 1000
+	stdoutLimit       = 10000
 )
 
 type Config struct {
@@ -93,7 +93,7 @@ You are an agent. Do agentic tasks by writing Common Lisp (SBCL) expressions and
 
 Your agent sandbox has write access only to the current directory. It is for project result artifacts, not temporary files. Use the persistent Lisp state for intermediate information.
 
-You must conserve output tokens and your context: take benefit of the Lisp state and the homoiconic nature of Lisp. Call the codemodel tool with short Lisp expressions to do incremental edits of agent state and functionality. Extract only the information you need to see by printing specific values in Lisp expressions. Long output will be truncated. Take advantage of last value variables *, ** and *** to refer to previous evaluation results.
+You must conserve output tokens and your context: take benefit of the Lisp state and the homoiconic nature of Lisp. Call the codemodel tool with short Lisp expressions to do incremental edits of agent state and functionality. Extract only the information you need to see by printing specific values in Lisp expressions. Long output will be truncated to 10000 bytes. Take advantage of last value variables *, ** and *** to refer to previous evaluation results.
 
 These instructions apply only to the codemode tool expressions. The requirements of the project artifacts are distinct from the codemode tool usage while working on the project.
 `
