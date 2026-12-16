@@ -16,6 +16,15 @@ import (
 
 const configFile = "${XDG_CONFIG_HOME}/la/config.toml"
 
+const sessionUsageLegend = `
+Session token totals (rounded):
+  ↑        input excluding cache reads and writes
+  ↓        output, including reasoning
+  R        cache reads
+  W        cache writes
+  !usage   responses without usage data; totals are incomplete
+`
+
 func main() {
 	config := new(la.Config)
 
@@ -41,7 +50,13 @@ func main() {
 	flag.BoolVar(&cont, "continue", false, "don't wait for input")
 	flag.StringVar(&config.Model.Name, "m", config.Model.Name, "alias for -o model.name")
 	flag.StringVar(&config.Reasoning.Effort, "r", config.Reasoning.Effort, "alias for -o reasoning.effort")
-	flag.Usage = confi.FlagUsage(nil, config)
+
+	flagUsage := confi.FlagUsage(nil, config)
+	flag.Usage = func() {
+		flagUsage()
+		fmt.Fprint(flag.CommandLine.Output(), sessionUsageLegend)
+	}
+
 	flag.Parse()
 
 	if config.Provider.BaseURL == "" && config.Provider.APIKey == "" {

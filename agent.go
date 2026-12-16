@@ -68,7 +68,19 @@ type Config struct {
 
 type session struct {
 	Messages []responses.ResponseInputItemUnionParam
+	Usage    sessionUsage
 	dirty    bool
+}
+
+type sessionUsage struct {
+	InputTokens      int64
+	CachedTokens     int64
+	CacheWriteTokens int64
+	OutputTokens     int64
+	ReasoningTokens  int64 // Recorded but not currently displayed.
+	TotalTokens      int64
+	Responses        int64
+	MissingResponses int64
 }
 
 type callResult struct {
@@ -232,6 +244,10 @@ loop:
 			Reasoning:    openai.ReasoningParam{Effort: openai.ReasoningEffort(config.Reasoning.Effort)},
 			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: sess.Messages},
 		})
+		if err == nil {
+			sess.recordUsage(response.RawJSON())
+		}
+
 		select {
 		case <-ctx.Done():
 			break loop
@@ -382,6 +398,14 @@ loop:
 	if err := save(&sess); err != nil {
 		errs = append(errs, err)
 	}
+
+	uncached := max(int64(0), sess.Usage.InputTokens-sess.Usage.CachedTokens-sess.Usage.CacheWriteTokens)
+	fmt.Printf("↑%s ↓%s R%s W%s", shortCount(uncached), shortCount(sess.Usage.OutputTokens), shortCount(sess.Usage.CachedTokens), shortCount(sess.Usage.CacheWriteTokens))
+	if sess.Usage.MissingResponses > 0 {
+		fmt.Printf(" !usage:%s", shortCount(sess.Usage.MissingResponses))
+	}
+	fmt.Println()
+
 	return errors.Join(errs...)
 }
 
@@ -398,4 +422,63 @@ func save(sess *session) error {
 	}
 	sess.dirty = false
 	return nil
+}
+
+func (sess *session) recordUsage(raw string) {
+	var response struct {
+		Usage *struct {
+			InputTokens  int64 `json:"input_tokens"`
+			InputDetails struct {
+				CachedTokens     int64 `json:"cached_tokens"`
+				CacheWriteTokens int64 `json:"cache_write_tokens"`
+			} `json:"input_tokens_details"`
+			OutputTokens  int64 `json:"output_tokens"`
+			OutputDetails struct {
+				ReasoningTokens int64 `json:"reasoning_tokens"`
+			} `json:"output_tokens_details"`
+			TotalTokens int64 `json:"total_tokens"`
+		} `json:"usage"`
+	}
+
+	sess.dirty = true
+
+	if json.Unmarshal([]byte(raw), &response) != nil || response.Usage == nil {
+		sess.Usage.MissingResponses++
+		return
+	}
+
+	u := response.Usage
+	sess.Usage.Responses++
+	sess.Usage.InputTokens += u.InputTokens
+	sess.Usage.CachedTokens += u.InputDetails.CachedTokens
+	sess.Usage.CacheWriteTokens += u.InputDetails.CacheWriteTokens
+	sess.Usage.OutputTokens += u.OutputTokens
+	sess.Usage.ReasoningTokens += u.OutputDetails.ReasoningTokens
+	sess.Usage.TotalTokens += u.TotalTokens
+}
+
+func shortCount(n int64) string {
+	if n > -1000 && n < 1000 {
+		return fmt.Sprint(n)
+	}
+
+	value := float64(n)
+	sign := ""
+	if value < 0 {
+		sign = "-"
+		value = -value
+	}
+
+	suffixes := []string{"", "k", "M", "G", "T", "P", "E"}
+	i := 0
+	for value >= 999.5 && i < len(suffixes)-1 {
+		value /= 1000
+		i++
+	}
+
+	if value < 10 {
+		return fmt.Sprintf("%s%.1f%s", sign, value, suffixes[i])
+	}
+
+	return fmt.Sprintf("%s%.0f%s", sign, value, suffixes[i])
 }
