@@ -39,6 +39,7 @@ func main() {
 	flag.BoolVar(&verbose, "v", false, "more verbosity")
 	flag.BoolVar(&cont, "c", false, "alias for -continue")
 	flag.BoolVar(&cont, "continue", false, "don't wait for input")
+	flag.StringVar(&config.Model.Name, "m", config.Model.Name, "alias for -o model.name")
 	flag.StringVar(&config.Reasoning.Effort, "r", config.Reasoning.Effort, "alias for -o reasoning.effort")
 	flag.Usage = confi.FlagUsage(nil, config)
 	flag.Parse()
