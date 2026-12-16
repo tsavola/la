@@ -14,8 +14,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"charm.land/glamour/v2"
@@ -218,15 +220,23 @@ func Main(config *Config) error {
 
 	var errs []error
 
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
 loop:
 	for {
-		response, err := client.Responses.New(context.Background(), responses.ResponseNewParams{
+		response, err := client.Responses.New(ctx, responses.ResponseNewParams{
 			Model:        config.Model.Name,
 			Instructions: openai.String(instructions),
 			Tools:        tools,
 			Reasoning:    openai.ReasoningParam{Effort: config.Reasoning.Effort},
 			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: sess.Messages},
 		})
+		select {
+		case <-ctx.Done():
+			break loop
+		default:
+		}
 		if err != nil {
 			errs = append(errs, err)
 			break
@@ -360,6 +370,12 @@ loop:
 
 		if !called {
 			break
+		}
+
+		select {
+		case <-ctx.Done():
+			break loop
+		default:
 		}
 	}
 
