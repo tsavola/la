@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"regexp"
+	"strings"
 	"syscall"
 	"unicode/utf8"
 
@@ -39,6 +40,7 @@ type Config struct {
 	Provider struct {
 		BaseURL string
 		APIKey  string
+		Headers []string
 	}
 
 	Model struct {
@@ -165,6 +167,15 @@ func Main(config *Config, input string) error {
 	}
 	if config.Provider.APIKey != "" {
 		options = append(options, option.WithAPIKey(config.Provider.APIKey))
+	}
+	for _, s := range config.Provider.Headers {
+		parts := strings.SplitN(s, ":", 2)
+		k := strings.TrimSpace(parts[0])
+		if len(parts) != 2 || k == "" {
+			return fmt.Errorf("bad HTTP header configuration syntax: %q", s)
+		}
+		v := strings.TrimSpace(parts[1])
+		options = append(options, option.WithHeader(k, v))
 	}
 	client := openai.NewClient(options...)
 
