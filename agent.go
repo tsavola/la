@@ -66,6 +66,7 @@ type Config struct {
 
 type session struct {
 	Messages []responses.ResponseInputItemUnionParam
+	dirty    bool
 }
 
 type callResult struct {
@@ -216,7 +217,6 @@ func Main(config *Config) error {
 	})
 
 	var errs []error
-	save := false
 
 loop:
 	for {
@@ -242,6 +242,7 @@ loop:
 				panic(err)
 			}
 			sess.Messages = append(sess.Messages, inputItem)
+			sess.dirty = true
 		}
 
 		called := false
@@ -346,13 +347,15 @@ loop:
 						},
 					},
 				})
+				sess.dirty = true
 
 				called = true
 			}
 		}
 
-		if len(response.Output) > 0 {
-			save = true
+		if err := save(&sess); err != nil {
+			errs = append(errs, err)
+			break
 		}
 
 		if !called {
@@ -360,13 +363,23 @@ loop:
 		}
 	}
 
-	if save {
-		if b, err := json.Marshal(sess); err != nil {
-			errs = append(errs, err)
-		} else if err := os.WriteFile(sessionFile, b, 0o644); err != nil {
-			errs = append(errs, err)
-		}
+	if err := save(&sess); err != nil {
+		errs = append(errs, err)
 	}
-
 	return errors.Join(errs...)
+}
+
+func save(sess *session) error {
+	if !sess.dirty {
+		return nil
+	}
+	b, err := json.Marshal(sess)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(sessionFile, b, 0o644); err != nil {
+		return err
+	}
+	sess.dirty = false
+	return nil
 }
