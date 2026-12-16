@@ -26,7 +26,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	flag.Var(confi.Assigner(config), "c", "set config keys (path.to.key=value)")
+	flag.Var(confi.Assigner(config), "o", "set config option (path.to.key=value)")
 	quiet := flag.Bool("q", false, "less verbosity")
 	verbose := flag.Bool("v", false, "more verbosity")
 	flag.Usage = confi.FlagUsage(nil, config)
