@@ -6,7 +6,9 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
+	"strings"
 
 	"import.name/confi"
 	"import.name/la"
@@ -26,9 +28,17 @@ func main() {
 		os.Exit(1)
 	}
 
+	var (
+		quiet   bool
+		verbose bool
+		cont    bool
+	)
+
 	flag.Var(confi.Assigner(config), "o", "set config option (path.to.key=value)")
-	quiet := flag.Bool("q", false, "less verbosity")
-	verbose := flag.Bool("v", false, "more verbosity")
+	flag.BoolVar(&quiet, "q", false, "less verbosity")
+	flag.BoolVar(&verbose, "v", false, "more verbosity")
+	flag.BoolVar(&cont, "c", false, "alias for -continue")
+	flag.BoolVar(&cont, "continue", false, "don't wait for input")
 	flag.Usage = confi.FlagUsage(nil, config)
 	flag.Parse()
 
@@ -37,15 +47,30 @@ func main() {
 		os.Exit(2)
 	}
 
-	if *quiet {
+	if quiet {
 		config.Verbosity--
 	}
-	if *verbose {
+	if verbose {
 		config.Verbosity++
 	}
 
-	if err := la.Main(config); err != nil {
+	if err := mainErr(config, cont); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+func mainErr(config *la.Config, cont bool) error {
+	var input string
+	if len(flag.Args()) > 0 {
+		input = strings.Join(flag.Args(), " ")
+	} else if !cont {
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return err
+		}
+		input = string(b)
+	}
+
+	return la.Main(config, input)
 }

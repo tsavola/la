@@ -9,14 +9,12 @@ import (
 	_ "embed"
 	"encoding/json/v2"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"regexp"
-	"strings"
 	"syscall"
 	"unicode/utf8"
 
@@ -105,7 +103,7 @@ var tools = []responses.ToolUnionParam{{
 //go:embed codemode.lisp
 var codemodeLisp []byte
 
-func Main(config *Config) error {
+func Main(config *Config, input string) error {
 	if config.SBCL.Command == "" {
 		config.SBCL.Command = defaultSBCL
 	}
@@ -178,17 +176,6 @@ func Main(config *Config) error {
 		}
 	}
 
-	var text string
-	if len(flag.Args()) == 0 {
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return err
-		}
-		text = string(b)
-	} else {
-		text = strings.Join(flag.Args(), " ")
-	}
-
 	var sess session
 	if b, err := os.ReadFile(sessionFile); err == nil {
 		if err := json.Unmarshal(b, &sess); err != nil {
@@ -208,15 +195,17 @@ func Main(config *Config) error {
 		return err
 	}
 
-	sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
-		OfMessage: &responses.EasyInputMessageParam{
-			Type: responses.EasyInputMessageTypeMessage,
-			Role: responses.EasyInputMessageRoleUser,
-			Content: responses.EasyInputMessageContentUnionParam{
-				OfString: openai.String(text),
+	if input != "" {
+		sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
+			OfMessage: &responses.EasyInputMessageParam{
+				Type: responses.EasyInputMessageTypeMessage,
+				Role: responses.EasyInputMessageRoleUser,
+				Content: responses.EasyInputMessageContentUnionParam{
+					OfString: openai.String(input),
+				},
 			},
-		},
-	})
+		})
+	}
 
 	var errs []error
 
