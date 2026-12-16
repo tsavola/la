@@ -46,7 +46,7 @@ type Config struct {
 	}
 
 	Reasoning struct {
-		Effort openai.ReasoningEffort
+		Effort string
 	}
 
 	SBCL struct {
@@ -218,7 +218,7 @@ loop:
 			Model:        config.Model.Name,
 			Instructions: openai.String(instructions),
 			Tools:        tools,
-			Reasoning:    openai.ReasoningParam{Effort: config.Reasoning.Effort},
+			Reasoning:    openai.ReasoningParam{Effort: openai.ReasoningEffort(config.Reasoning.Effort)},
 			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: sess.Messages},
 		})
 		select {
