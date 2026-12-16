@@ -339,18 +339,12 @@ loop:
 					break loop
 				}
 
-				stdoutText := stdout.String()
-				if n := utf8.RuneCountInString(stdoutText); n > stdoutLimit {
-					end := stdoutLimit
-					for end < n && stdoutText[end-1]&0x80 == 0x80 { // Advance until end of UTF-8 rune.
-						end++
-					}
-					stdoutText = stdoutText[:end]
-
+				stdoutText := truncateStdout(stdout.String())
+				if len(stdoutText) < stdout.Len() {
 					if stderr.Len() > 0 {
 						stderr.WriteString("\n\n")
 					}
-					fmt.Fprintf(&stderr, "stdout was truncated from %d to %d characters", n, end)
+					fmt.Fprintf(&stderr, "stdout was truncated from %d to %d bytes", stdout.Len(), len(stdoutText))
 				}
 
 				output, err := json.Marshal(&callResult{
@@ -481,4 +475,16 @@ func shortCount(n int64) string {
 	}
 
 	return fmt.Sprintf("%s%.0f%s", sign, value, suffixes[i])
+}
+
+func truncateStdout(text string) string {
+	if len(text) <= stdoutLimit {
+		return text
+	}
+
+	end := stdoutLimit
+	for end < len(text) && !utf8.RuneStart(text[end]) {
+		end++
+	}
+	return text[:end]
 }
