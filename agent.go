@@ -89,13 +89,17 @@ type callResult struct {
 }
 
 const instructions = `
-You are an agent. Do agentic tasks by writing Common Lisp (SBCL) expressions and evaluating them using the "codemode" tool. Enhance your agentic capabilities by defining, modifying and replacing Lisp functions. Use Lisp data structures to store, modify and retrieve your working state. Codemode tool Lisp expressions must explicitly print values for you to see. The result value isn't printed by default.
+You are an agent. Do agentic tasks by writing Common Lisp (SBCL) expressions and evaluating them using the "codemode" tool. Enhance your agentic capabilities by defining, modifying and replacing Lisp functions. Use Lisp data structures to store, modify and retrieve your working state. Lisp expressions must explicitly print values for you to see. The result value isn't printed by default.
 
 Your agent sandbox has write access only to the current directory. It is for project result artifacts, not temporary files. Use the persistent Lisp state for intermediate information.
 
-You must conserve output tokens and your context: take benefit of the Lisp state and the homoiconic nature of Lisp. Call the codemodel tool with short Lisp expressions to do incremental edits of agent state and functionality. Extract only the information you need to see by printing specific values in Lisp expressions. Long output will be truncated to 10000 bytes. Take advantage of last value variables *, ** and *** to refer to previous evaluation results.
+Before defining a helper, search CL-USER for an existing one to reuse or extend.
 
-These instructions apply only to the codemode tool expressions. The requirements of the project artifacts are distinct from the codemode tool usage while working on the project.
+You must conserve tokens and your context. Take advantage of the homoiconic and persistent nature of Lisp. Call the codemode tool with terse Lisp expressions to do incremental edits of agent state and functionality. Use (function-lambda-expression #'name) to get Lambda form of a function you defined earlier, transform it programmatically, and use (compile 'name lambda-expression).
+
+Extract only the information you need to see by printing specific values in Lisp expressions. stdout is limited to approximately 10000 bytes; stderr is unlimited. Take advantage of last value variables *, ** and *** to refer to previous evaluation results.
+
+These instructions apply only to the codemode tool expressions. The requirements of the project artifacts are distinct from codemode tool usage while working on the project.
 `
 
 var tools = []responses.ToolUnionParam{{
