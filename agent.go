@@ -100,6 +100,8 @@ You must conserve tokens and your context. Take advantage of the homoiconic and 
 Extract only the information you need to see by printing specific values in Lisp expressions. stdout is limited to approximately 10000 bytes; stderr is unlimited. Take advantage of last value variables *, ** and *** to refer to previous evaluation results.
 
 These instructions apply only to the codemode tool expressions. The requirements of the project artifacts are distinct from codemode tool usage while working on the project.
+
+Read instructions from ~/.agents/AGENTS.md, ./AGENTS.md and ~/.agents/skills.
 `
 
 var tools = []responses.ToolUnionParam{{
