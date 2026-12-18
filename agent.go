@@ -34,6 +34,10 @@ const (
 	stdoutLimit       = 10000
 )
 
+type Agent struct {
+	Config
+}
+
 type Config struct {
 	Verbosity int // -1 = quiet, 1 = verbose.
 
@@ -123,18 +127,18 @@ var tools = []responses.ToolUnionParam{{
 //go:embed codemode.lisp
 var codemodeLisp []byte
 
-func Main(config *Config, input string) error {
-	if config.SBCL.Command == "" {
-		config.SBCL.Command = defaultSBCL
+func (agent *Agent) Run(input string) error {
+	if agent.SBCL.Command == "" {
+		agent.SBCL.Command = defaultSBCL
 	}
-	if config.Bubblewrap.Command == "" {
-		config.Bubblewrap.Command = defaultBubblewrap
+	if agent.Bubblewrap.Command == "" {
+		agent.Bubblewrap.Command = defaultBubblewrap
 	}
 
-	sbclScript := fmt.Sprintf("%s --core %s --noinform --script /codemode.lisp\n", config.SBCL.Command, coreFile)
+	sbclScript := fmt.Sprintf("%s --core %s --noinform --script /codemode.lisp\n", agent.SBCL.Command, coreFile)
 
-	if config.Bubblewrap.InitScript != "" {
-		b, err := os.ReadFile(os.ExpandEnv(config.Bubblewrap.InitScript))
+	if agent.Bubblewrap.InitScript != "" {
+		b, err := os.ReadFile(os.ExpandEnv(agent.Bubblewrap.InitScript))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -171,7 +175,7 @@ func Main(config *Config, input string) error {
 		"--dir", "/tmp",
 		"--dir", "/var/tmp",
 		"--dir", homedir,
-	}, config.Bubblewrap.Options...),
+	}, agent.Bubblewrap.Options...),
 		[]string{
 			"--ro-bind-data", "3", "/codemode.lisp", // See SBCL invocation ExtraFiles.
 			"--bind", workdir, workdir,
@@ -180,13 +184,13 @@ func Main(config *Config, input string) error {
 		}...)
 
 	options := openai.DefaultClientOptions()
-	if config.Provider.BaseURL != "" {
-		options = append(options, option.WithBaseURL(config.Provider.BaseURL))
+	if agent.Provider.BaseURL != "" {
+		options = append(options, option.WithBaseURL(agent.Provider.BaseURL))
 	}
-	if config.Provider.APIKey != "" {
-		options = append(options, option.WithAPIKey(config.Provider.APIKey))
+	if agent.Provider.APIKey != "" {
+		options = append(options, option.WithAPIKey(agent.Provider.APIKey))
 	}
-	for _, s := range config.Provider.Headers {
+	for _, s := range agent.Provider.Headers {
 		parts := strings.SplitN(s, ":", 2)
 		k := strings.TrimSpace(parts[0])
 		if len(parts) != 2 || k == "" {
@@ -198,7 +202,7 @@ func Main(config *Config, input string) error {
 	client := openai.NewClient(options...)
 
 	if _, err := os.Stat(coreFile); errors.Is(err, os.ErrNotExist) {
-		cmd := exec.Command(config.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", coreFile))
+		cmd := exec.Command(agent.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", coreFile))
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			return err
@@ -244,10 +248,10 @@ func Main(config *Config, input string) error {
 loop:
 	for {
 		response, err := client.Responses.New(ctx, responses.ResponseNewParams{
-			Model:        config.Model.Name,
+			Model:        agent.Model.Name,
 			Instructions: openai.String(instructions),
 			Tools:        tools,
-			Reasoning:    openai.ReasoningParam{Effort: openai.ReasoningEffort(config.Reasoning.Effort)},
+			Reasoning:    openai.ReasoningParam{Effort: openai.ReasoningEffort(agent.Reasoning.Effort)},
 			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: sess.Messages},
 		})
 		if err == nil {
@@ -280,13 +284,13 @@ loop:
 		called := false
 
 		for _, item := range response.Output {
-			if item.Type == "reasoning" && config.Verbosity >= 0 {
+			if item.Type == "reasoning" && agent.Verbosity >= 0 {
 				fmt.Println("Reasoning")
 			}
 
 			for _, i := range item.Content {
 				if i.Type == "output_text" {
-					out, err := glamour.Render(i.Text, config.Glamour.Style)
+					out, err := glamour.Render(i.Text, agent.Glamour.Style)
 					if err != nil {
 						out = i.Text + "\n"
 					}
@@ -299,7 +303,7 @@ loop:
 				json.Unmarshal([]byte(call.Arguments), &args)
 				exprs := fmt.Sprint(args["expressions"])
 
-				if config.Verbosity == 0 {
+				if agent.Verbosity == 0 {
 					e := newline.ReplaceAllString(exprs, " ")
 					e = multispace.ReplaceAllString(e, " ")
 					n := utf8.RuneCountInString(e)
@@ -322,13 +326,13 @@ loop:
 						}
 						fmt.Println()
 					}
-				} else if config.Verbosity >= 1 {
+				} else if agent.Verbosity >= 1 {
 					fmt.Printf("Evaluate: %s\n", args["expressions"])
 				}
 
 				var stdout, stderr bytes.Buffer
 
-				cmd := exec.Command(config.Bubblewrap.Command, bwrapOpts...)
+				cmd := exec.Command(agent.Bubblewrap.Command, bwrapOpts...)
 				cmd.Stdin = bytes.NewBufferString(fmt.Sprintf("(progn %s)", exprs))
 				cmd.Stdout = &stdout
 				cmd.Stderr = &stderr
@@ -360,7 +364,7 @@ loop:
 				if err != nil {
 					panic(err)
 				}
-				if config.Verbosity >= 1 {
+				if agent.Verbosity >= 1 {
 					fmt.Println("Result:", string(output))
 				}
 
