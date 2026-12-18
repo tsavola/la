@@ -139,7 +139,7 @@ func (agent *Agent) Run(input string) error {
 
 	if agent.Bubblewrap.InitScript != "" {
 		b, err := os.ReadFile(os.ExpandEnv(agent.Bubblewrap.InitScript))
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err != nil {
 			return err
 		}
 		sbclScript = fmt.Sprintf("%s\n%s", b, sbclScript)
