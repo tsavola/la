@@ -40,6 +40,7 @@ type Agent struct {
 
 type Config struct {
 	Verbosity int // -1 = quiet, 1 = verbose.
+	Unstyled  bool
 
 	Provider struct {
 		BaseURL string
@@ -127,6 +128,11 @@ var tools = []responses.ToolUnionParam{{
 //go:embed codemode.lisp
 var codemodeLisp []byte
 
+var (
+	newline    = regexp.MustCompile(`\n`)
+	multispace = regexp.MustCompile(`\s\s+`)
+)
+
 func (agent *Agent) Run(input string) error {
 	if agent.SBCL.Command == "" {
 		agent.SBCL.Command = defaultSBCL
@@ -151,8 +157,6 @@ func (agent *Agent) Run(input string) error {
 	}
 	suffixlen := (width - 3) / 2
 	prefixlen := width - 3 - suffixlen
-	newline := regexp.MustCompile(`\n`)
-	multispace := regexp.MustCompile(`\s\s+`)
 
 	homedir := os.Getenv("HOME")
 
@@ -209,12 +213,8 @@ func (agent *Agent) Run(input string) error {
 		}
 	}
 
-	var sess session
-	if b, err := os.ReadFile(sessionFile); err == nil {
-		if err := json.Unmarshal(b, &sess); err != nil {
-			return err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	sess, err := loadSession()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 
@@ -290,44 +290,16 @@ loop:
 
 			for _, i := range item.Content {
 				if i.Type == "output_text" {
-					out, err := glamour.Render(i.Text, agent.Glamour.Style)
-					if err != nil {
-						out = i.Text + "\n"
+					if err := writeTextTo(os.Stdout, agent, i.Text); err != nil {
+						return err
 					}
-					fmt.Print(out)
 				}
 			}
 
 			if call := item.AsFunctionCall(); item.Type == "function_call" && call.Name == "codemode" {
-				var args map[string]any
-				json.Unmarshal([]byte(call.Arguments), &args)
-				exprs := fmt.Sprint(args["expressions"])
-
-				if agent.Verbosity == 0 {
-					e := newline.ReplaceAllString(exprs, " ")
-					e = multispace.ReplaceAllString(e, " ")
-					n := utf8.RuneCountInString(e)
-					if n < width {
-						fmt.Println(e)
-					} else {
-						for i, c := range e {
-							switch {
-							case i < prefixlen:
-								fmt.Printf("%c", c)
-							case i == prefixlen:
-								fmt.Print(" ")
-							case i == prefixlen+1:
-								fmt.Print("…")
-							case i == prefixlen+2:
-								fmt.Print(" ")
-							case i >= n-suffixlen:
-								fmt.Printf("%c", c)
-							}
-						}
-						fmt.Println()
-					}
-				} else if agent.Verbosity >= 1 {
-					fmt.Printf("Evaluate: %s\n", args["expressions"])
+				exprs, err := getCodemodeExpressions(os.Stdout, agent, call.Arguments, width, prefixlen, suffixlen)
+				if err != nil {
+					return err
 				}
 
 				var stdout, stderr bytes.Buffer
@@ -383,7 +355,7 @@ loop:
 			}
 		}
 
-		if err := save(&sess); err != nil {
+		if err := saveSession(sess); err != nil {
 			errs = append(errs, err)
 			break
 		}
@@ -399,7 +371,7 @@ loop:
 		}
 	}
 
-	if err := save(&sess); err != nil {
+	if err := saveSession(sess); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -413,7 +385,54 @@ loop:
 	return errors.Join(errs...)
 }
 
-func save(sess *session) error {
+func (agent *Agent) WriteHistoryTo(w io.Writer) error {
+	sess, err := loadSession()
+	if err != nil {
+		return err
+	}
+
+	for _, item := range sess.Messages {
+		switch {
+		case item.OfMessage != nil:
+			if _, err := fmt.Fprintln(w, item.OfMessage.Content.OfString.Value+"\n"); err != nil {
+				return err
+			}
+
+		case item.OfOutputMessage != nil:
+			for _, i := range item.OfOutputMessage.Content {
+				if err := writeTextTo(w, agent, i.OfOutputText.Text); err != nil {
+					return err
+				}
+			}
+
+		case item.OfFunctionCall != nil:
+			if item.OfFunctionCall.Name == "codemode" {
+				if _, err := getCodemodeExpressions(os.Stdout, agent, item.OfFunctionCall.Arguments, -1, -1, -1); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func loadSession() (*session, error) {
+	sess := new(session)
+
+	b, err := os.ReadFile(sessionFile)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := json.Unmarshal(b, sess); err != nil {
+		return nil, err
+	}
+
+	return sess, nil
+}
+
+func saveSession(sess *session) error {
 	if !sess.dirty {
 		return nil
 	}
@@ -485,6 +504,68 @@ func shortCount(n int64) string {
 	}
 
 	return fmt.Sprintf("%s%.0f%s", sign, value, suffixes[i])
+}
+
+func getCodemodeExpressions(w io.Writer, agent *Agent, arguments string, width, prefixlen, suffixlen int) (exprs string, err error) {
+	var args map[string]any
+	json.Unmarshal([]byte(arguments), &args)
+	exprs = fmt.Sprint(args["expressions"])
+
+	if agent.Verbosity == 0 {
+		e := newline.ReplaceAllString(exprs, " ")
+		e = multispace.ReplaceAllString(e, " ")
+		n := utf8.RuneCountInString(e)
+		if width < 0 || n < width {
+			_, err = fmt.Fprintln(w, e)
+		} else {
+			b := bytes.NewBuffer(nil)
+			for i, c := range e {
+				switch {
+				case i < prefixlen:
+					fmt.Fprintf(b, "%c", c)
+				case i == prefixlen:
+					fmt.Fprint(b, " ")
+				case i == prefixlen+1:
+					fmt.Fprint(b, "…")
+				case i == prefixlen+2:
+					fmt.Fprint(b, " ")
+				case i >= n-suffixlen:
+					fmt.Fprintf(b, "%c", c)
+				}
+			}
+			fmt.Fprintln(b)
+			_, err = io.Copy(w, b)
+		}
+	} else if agent.Verbosity >= 1 {
+		_, err = fmt.Fprintf(w, "Evaluate: %s\n", exprs)
+	}
+	return
+}
+
+func writeTextTo(w io.Writer, agent *Agent, text string) error {
+	if text == "" {
+		return nil
+	}
+
+	var (
+		style = !agent.Unstyled
+		out   string
+		err   error
+	)
+
+	if style {
+		out, err = glamour.Render(text, agent.Glamour.Style)
+		style = err == nil
+	}
+	if !style {
+		out = text + "\n"
+	}
+
+	if _, err := fmt.Fprint(w, out); err != nil {
+		return err
+	}
+
+	return nil
 }
 
 func truncateStdout(text string) string {

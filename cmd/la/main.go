@@ -41,6 +41,7 @@ func main() {
 		quiet   bool
 		verbose bool
 		cont    bool
+		history bool
 	)
 
 	flag.Var(confi.Assigner(&agent.Config), "o", "set config option (path.to.key=value)")
@@ -48,6 +49,7 @@ func main() {
 	flag.BoolVar(&verbose, "v", false, "more verbosity")
 	flag.BoolVar(&cont, "c", false, "alias for -continue")
 	flag.BoolVar(&cont, "continue", false, "don't wait for input")
+	flag.BoolVar(&history, "history", false, "print session inputs, outputs and tool calls")
 	flag.StringVar(&agent.Model.Name, "m", agent.Model.Name, "alias for -o model.name")
 	flag.StringVar(&agent.Reasoning.Effort, "r", agent.Reasoning.Effort, "alias for -o reasoning.effort")
 
@@ -59,11 +61,6 @@ func main() {
 
 	flag.Parse()
 
-	if agent.Provider.BaseURL == "" && agent.Provider.APIKey == "" {
-		fmt.Fprintln(os.Stderr, "provider.baseurl or provider.apikey must be set")
-		os.Exit(2)
-	}
-
 	if quiet {
 		agent.Verbosity--
 	}
@@ -71,13 +68,22 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := run(agent, cont); err != nil {
+	if err := main2(agent, cont, history); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(agent *la.Agent, cont bool) error {
+func main2(agent *la.Agent, cont, history bool) error {
+	if history {
+		return agent.WriteHistoryTo(os.Stdout)
+	}
+
+	if agent.Provider.BaseURL == "" && agent.Provider.APIKey == "" {
+		fmt.Fprintln(os.Stderr, "provider.baseurl or provider.apikey must be set")
+		os.Exit(2)
+	}
+
 	var input string
 	if len(flag.Args()) > 0 {
 		input = strings.Join(flag.Args(), " ")
