@@ -1,6 +1,8 @@
 ;; Copyright (c) 2026 Timo Savola
 ;; SPDX-License-Identifier: BSD-3-Clause
 
+(delete-file "/agent/cores/load")
+
 (progn
   (defun report-to-stderr (c)
     (format *error-output* "~&Fatal error: ~a~%" c)
@@ -17,4 +19,4 @@
 	   (report-to-stderr c)))
     (finish-output *standard-output*)
     (finish-output *error-output*)
-    (save-lisp-and-die ".la.core")))
+    (save-lisp-and-die "/agent/cores/save")))

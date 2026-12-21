@@ -11,10 +11,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"math/rand/v2"
 	"os"
 	"os/exec"
 	"os/signal"
+	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -26,9 +32,15 @@ import (
 	"golang.org/x/term"
 )
 
+var ErrSessionNotFound = errors.New("session not found")
+
 const (
-	coreFile          = ".la.core"
-	sessionFile       = ".la.session"
+	sessionsDir       = "${HOME}/.la/sessions"
+	workdirsDir       = "${HOME}/.la/workdirs"
+	sessionFile       = "session.json" // Absolute path: sessionsDir/ID/sessionFile
+	sessionCoresDir   = "cores"        // Absolute path: sessionsDir/ID/sessionCoresDir
+	sessionSandboxDir = "sandbox"      // Absolute path: sessionsDir/ID/sessionSandboxDir
+	workdirStateFile  = "$.json"       // Absolute path: workdirsDir/PATH/workdirStateFile
 	defaultSBCL       = "sbcl"
 	defaultBubblewrap = "bwrap"
 	stdoutLimit       = 10000
@@ -71,13 +83,24 @@ type Config struct {
 	}
 }
 
-type session struct {
-	Messages []responses.ResponseInputItemUnionParam
-	Usage    sessionUsage
-	dirty    bool
+type Session struct {
+	*Config
+	ID          uint64
+	workdir     string
+	sessionFile string
+	coresDir    string
+	sandboxDir  string
+	state       SessionState
+	dirty       bool
 }
 
-type sessionUsage struct {
+type SessionState struct {
+	Core     uint64
+	Messages []responses.ResponseInputItemUnionParam
+	Usage    SessionUsage
+}
+
+type SessionUsage struct {
 	InputTokens      int64
 	CachedTokens     int64
 	CacheWriteTokens int64
@@ -86,6 +109,10 @@ type sessionUsage struct {
 	TotalTokens      int64
 	Responses        int64
 	MissingResponses int64
+}
+
+type WorkdirState struct {
+	Sessions []uint64
 }
 
 type callResult struct {
@@ -133,18 +160,232 @@ var (
 	multispace = regexp.MustCompile(`\s\s+`)
 )
 
-func (agent *Agent) Run(input string) error {
-	if agent.SBCL.Command == "" {
-		agent.SBCL.Command = defaultSBCL
+func getLatestID(dir string) (uint64, error) {
+	d, err := os.Open(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
 	}
-	if agent.Bubblewrap.Command == "" {
-		agent.Bubblewrap.Command = defaultBubblewrap
+	defer d.Close()
+
+	entries, err := d.ReadDir(0)
+	if err != nil {
+		return 0, err
 	}
 
-	sbclScript := fmt.Sprintf("%s --core %s --noinform --script /codemode.lisp\n", agent.SBCL.Command, coreFile)
+	var maxID uint64
+	for _, e := range entries {
+		if n, err := strconv.ParseUint(e.Name(), 10, 64); err == nil && n > maxID {
+			maxID = n
+		}
+	}
 
-	if agent.Bubblewrap.InitScript != "" {
-		b, err := os.ReadFile(os.ExpandEnv(agent.Bubblewrap.InitScript))
+	return maxID, nil
+}
+
+const pathSeparator = string(os.PathSeparator)
+
+func getWorkdir(dir string) (workdir, workdirStateDir string, err error) {
+	workdir, err = filepath.Abs(dir)
+	if err != nil {
+		return
+	}
+
+	// /foo/bar -> {"foo", "bar"}
+	components := strings.Split(strings.Trim(workdir, pathSeparator), pathSeparator)
+
+	// Rename $-prefixed directory names to avoid collisions: $foo -> $$foo
+	for i := range components {
+		if strings.HasPrefix(components[i], "$") {
+			components[i] = "$" + components[i]
+		}
+	}
+
+	workdirStateDir = path.Join(os.ExpandEnv(workdirsDir), strings.Join(components, pathSeparator))
+	return
+}
+
+func (agent *Agent) NewSession(workdir string) (*Session, error) {
+	workdir, workdirStateDir, err := getWorkdir(workdir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := os.MkdirAll(os.ExpandEnv(sessionsDir), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+	if err := os.MkdirAll(workdirStateDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+
+	var (
+		sessionID  uint64
+		sessionDir string
+		ok         bool
+	)
+	for i := 0; i < 5; i++ {
+		previousID, err := getLatestID(os.ExpandEnv(sessionsDir))
+		if err != nil {
+			return nil, err
+		}
+
+		sessionID = previousID + 11 + rand.Uint64N(7) // Make subsequent ids look different.
+		sessionDir = path.Join(os.ExpandEnv(sessionsDir), strconv.FormatUint(sessionID, 10))
+
+		if err := os.Mkdir(sessionDir, 0o700); err == nil {
+			ok = true
+			break
+		} else if !errors.Is(err, fs.ErrExist) {
+			return nil, err
+		}
+	}
+	if !ok {
+		return nil, errors.New("race condition")
+	}
+
+	stateFile := path.Join(workdirStateDir, workdirStateFile)
+	state := new(WorkdirState)
+
+	if b, err := os.ReadFile(stateFile); err == nil {
+		if err := json.Unmarshal(b, state); err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+
+	state.Sessions = slices.Insert(state.Sessions, 0, sessionID)
+
+	b, err := json.Marshal(state)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(stateFile, b, 0o600); err != nil {
+		return nil, err
+	}
+
+	return newSession(agent, sessionDir, workdir)
+}
+
+func (agent *Agent) OpenSession(workdir string) (*Session, error) {
+	workdir, workdirStateDir, err := getWorkdir(workdir)
+	if err != nil {
+		return nil, err
+	}
+
+	state := new(WorkdirState)
+
+	b, err := os.ReadFile(path.Join(workdirStateDir, workdirStateFile))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w for directory %s", ErrSessionNotFound, workdir)
+		}
+		return nil, err
+	}
+	if err := json.Unmarshal(b, state); err != nil {
+		return nil, err
+	}
+
+	session, err := newSession(agent, path.Join(os.ExpandEnv(sessionsDir), strconv.FormatUint(state.Sessions[0], 10)), workdir)
+	if err != nil {
+		return nil, err
+	}
+
+	if b, err := os.ReadFile(session.sessionFile); err == nil {
+		if err := json.Unmarshal(b, &session.state); err != nil {
+			return nil, err
+		}
+	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+
+	return session, nil
+}
+
+func (agent *Agent) SetActiveSession(workdir string, sessionID uint64) error {
+	workdir, workdirStateDir, err := getWorkdir(workdir)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(workdirStateDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+
+	stateFile := path.Join(workdirStateDir, workdirStateFile)
+	state := new(WorkdirState)
+
+	if b, err := os.ReadFile(stateFile); err == nil {
+		if err := json.Unmarshal(b, state); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	state.Sessions = slices.Insert(state.Sessions, 0, sessionID)
+
+	b, err := json.Marshal(state)
+	if err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(stateFile, b, 0o600); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
+	id, err := strconv.ParseUint(path.Base(sessionDir), 10, 64)
+	if err != nil {
+		return nil, err
+	}
+
+	coresDir := path.Join(sessionDir, sessionCoresDir)
+	if err := os.Mkdir(coresDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+
+	sandboxDir := path.Join(sessionDir, sessionSandboxDir)
+	if err := os.Mkdir(sandboxDir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, err
+	}
+
+	return &Session{
+		Config:      &agent.Config,
+		ID:          id,
+		workdir:     workdir,
+		sessionFile: path.Join(sessionDir, sessionFile),
+		coresDir:    coresDir,
+		sandboxDir:  sandboxDir,
+	}, nil
+}
+
+func (session *Session) Run(input string) error {
+	if session.SBCL.Command == "" {
+		session.SBCL.Command = defaultSBCL
+	}
+	if session.Bubblewrap.Command == "" {
+		session.Bubblewrap.Command = defaultBubblewrap
+	}
+
+	sandboxCoresDir, err := os.MkdirTemp(session.sandboxDir, "cores-*")
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := os.RemoveAll(sandboxCoresDir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+
+	sbclScript := fmt.Sprintf("%s --core /agent/cores/load --noinform --script /agent/codemode.lisp\n", session.SBCL.Command)
+
+	if session.Bubblewrap.InitScript != "" {
+		b, err := os.ReadFile(os.ExpandEnv(session.Bubblewrap.InitScript))
 		if err != nil {
 			return err
 		}
@@ -157,13 +398,6 @@ func (agent *Agent) Run(input string) error {
 	}
 	suffixlen := (width - 3) / 2
 	prefixlen := width - 3 - suffixlen
-
-	homedir := os.Getenv("HOME")
-
-	workdir, err := os.Getwd()
-	if err != nil {
-		return err
-	}
 
 	bwrapOpts := append(append([]string{
 		"--die-with-parent",
@@ -178,23 +412,24 @@ func (agent *Agent) Run(input string) error {
 		"--symlink", "usr/sbin", "/sbin",
 		"--dir", "/tmp",
 		"--dir", "/var/tmp",
-		"--dir", homedir,
-	}, agent.Bubblewrap.Options...),
+		"--dir", os.Getenv("HOME"),
+	}, session.Bubblewrap.Options...),
 		[]string{
-			"--ro-bind-data", "3", "/codemode.lisp", // See SBCL invocation ExtraFiles.
-			"--bind", workdir, workdir,
-			"--chdir", workdir,
+			"--ro-bind-data", "3", "/agent/codemode.lisp", // See SBCL invocation ExtraFiles.
+			"--bind", sandboxCoresDir, "/agent/cores",
+			"--bind", session.workdir, session.workdir,
+			"--chdir", session.workdir,
 			"/bin/sh", "-eu", "-c", sbclScript, "sh",
 		}...)
 
 	options := openai.DefaultClientOptions()
-	if agent.Provider.BaseURL != "" {
-		options = append(options, option.WithBaseURL(agent.Provider.BaseURL))
+	if session.Provider.BaseURL != "" {
+		options = append(options, option.WithBaseURL(session.Provider.BaseURL))
 	}
-	if agent.Provider.APIKey != "" {
-		options = append(options, option.WithAPIKey(agent.Provider.APIKey))
+	if session.Provider.APIKey != "" {
+		options = append(options, option.WithAPIKey(session.Provider.APIKey))
 	}
-	for _, s := range agent.Provider.Headers {
+	for _, s := range session.Provider.Headers {
 		parts := strings.SplitN(s, ":", 2)
 		k := strings.TrimSpace(parts[0])
 		if len(parts) != 2 || k == "" {
@@ -205,17 +440,12 @@ func (agent *Agent) Run(input string) error {
 	}
 	client := openai.NewClient(options...)
 
-	if _, err := os.Stat(coreFile); errors.Is(err, os.ErrNotExist) {
-		cmd := exec.Command(agent.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", coreFile))
+	if session.state.Core == 0 {
+		cmd := exec.Command(session.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", path.Join(session.coresDir, "0")))
 		cmd.Stderr = os.Stderr
 		if err := cmd.Run(); err != nil {
 			return err
 		}
-	}
-
-	sess, err := loadSession()
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 
 	codemodeFile, err := os.CreateTemp("", "codemode-*.lisp")
@@ -229,7 +459,7 @@ func (agent *Agent) Run(input string) error {
 	}
 
 	if input != "" {
-		sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
+		session.state.Messages = append(session.state.Messages, responses.ResponseInputItemUnionParam{
 			OfMessage: &responses.EasyInputMessageParam{
 				Type: responses.EasyInputMessageTypeMessage,
 				Role: responses.EasyInputMessageRoleUser,
@@ -245,17 +475,19 @@ func (agent *Agent) Run(input string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
+	bumpCore := true
+
 loop:
 	for {
 		response, err := client.Responses.New(ctx, responses.ResponseNewParams{
-			Model:        agent.Model.Name,
+			Model:        session.Model.Name,
 			Instructions: openai.String(instructions),
 			Tools:        tools,
-			Reasoning:    openai.ReasoningParam{Effort: openai.ReasoningEffort(agent.Reasoning.Effort)},
-			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: sess.Messages},
+			Reasoning:    openai.ReasoningParam{Effort: openai.ReasoningEffort(session.Reasoning.Effort)},
+			Input:        responses.ResponseNewParamsInputUnion{OfInputItemList: session.state.Messages},
 		})
 		if err == nil {
-			sess.recordUsage(response.RawJSON())
+			session.recordUsage(response.RawJSON())
 		}
 
 		select {
@@ -277,34 +509,48 @@ loop:
 			if err := json.Unmarshal([]byte(item.RawJSON()), &inputItem); err != nil {
 				panic(err)
 			}
-			sess.Messages = append(sess.Messages, inputItem)
-			sess.dirty = true
+			session.state.Messages = append(session.state.Messages, inputItem)
+			session.dirty = true
 		}
 
 		called := false
 
 		for _, item := range response.Output {
-			if item.Type == "reasoning" && agent.Verbosity >= 0 {
+			if item.Type == "reasoning" && session.Verbosity >= 0 {
 				fmt.Println("Reasoning")
 			}
 
 			for _, i := range item.Content {
 				if i.Type == "output_text" {
-					if err := writeTextTo(os.Stdout, agent, i.Text); err != nil {
-						return err
+					if err := writeTextTo(os.Stdout, i.Text, session.Config); err != nil {
+						errs = append(errs, err)
+						break loop
 					}
 				}
 			}
 
 			if call := item.AsFunctionCall(); item.Type == "function_call" && call.Name == "codemode" {
-				exprs, err := getCodemodeExpressions(os.Stdout, agent, call.Arguments, width, prefixlen, suffixlen)
+				exprs, err := getCodemodeExpressions(os.Stdout, call.Arguments, session.Config, width, prefixlen, suffixlen)
 				if err != nil {
-					return err
+					errs = append(errs, err)
+					break loop
+				}
+
+				for _, name := range []string{"load", "save"} {
+					if err := os.Remove(path.Join(sandboxCoresDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+						errs = append(errs, err)
+						break loop
+					}
+				}
+
+				if err := os.Link(path.Join(session.coresDir, strconv.FormatUint(session.state.Core, 10)), path.Join(sandboxCoresDir, "load")); err != nil {
+					errs = append(errs, err)
+					break loop
 				}
 
 				var stdout, stderr bytes.Buffer
 
-				cmd := exec.Command(agent.Bubblewrap.Command, bwrapOpts...)
+				cmd := exec.Command(session.Bubblewrap.Command, bwrapOpts...)
 				cmd.Stdin = bytes.NewBufferString(fmt.Sprintf("(progn %s)", exprs))
 				cmd.Stdout = &stdout
 				cmd.Stderr = &stderr
@@ -336,11 +582,11 @@ loop:
 				if err != nil {
 					panic(err)
 				}
-				if agent.Verbosity >= 1 {
+				if session.Verbosity >= 1 {
 					fmt.Println("Result:", string(output))
 				}
 
-				sess.Messages = append(sess.Messages, responses.ResponseInputItemUnionParam{
+				session.state.Messages = append(session.state.Messages, responses.ResponseInputItemUnionParam{
 					OfFunctionCallOutput: &responses.ResponseInputItemFunctionCallOutputParam{
 						Type:   "function_call_output",
 						CallID: openai.String(call.CallID),
@@ -349,13 +595,29 @@ loop:
 						},
 					},
 				})
-				sess.dirty = true
+				session.dirty = true
 
 				called = true
+
+				core := session.state.Core
+				if bumpCore {
+					core++
+				}
+
+				if err := os.Rename(path.Join(sandboxCoresDir, "save"), path.Join(session.coresDir, strconv.FormatUint(core, 10))); err != nil {
+					errs = append(errs, err)
+					break loop
+				}
+
+				if bumpCore {
+					session.state.Core = core
+					session.dirty = true
+					bumpCore = false
+				}
 			}
 		}
 
-		if err := saveSession(sess); err != nil {
+		if err := session.save(); err != nil {
 			errs = append(errs, err)
 			break
 		}
@@ -371,27 +633,22 @@ loop:
 		}
 	}
 
-	if err := saveSession(sess); err != nil {
+	if err := session.save(); err != nil {
 		errs = append(errs, err)
 	}
 
-	uncached := max(int64(0), sess.Usage.InputTokens-sess.Usage.CachedTokens-sess.Usage.CacheWriteTokens)
-	fmt.Printf("↑%s ↓%s R%s W%s", shortCount(uncached), shortCount(sess.Usage.OutputTokens), shortCount(sess.Usage.CachedTokens), shortCount(sess.Usage.CacheWriteTokens))
-	if sess.Usage.MissingResponses > 0 {
-		fmt.Printf(" !usage:%s", shortCount(sess.Usage.MissingResponses))
+	uncached := max(int64(0), session.state.Usage.InputTokens-session.state.Usage.CachedTokens-session.state.Usage.CacheWriteTokens)
+	fmt.Printf("↑%s ↓%s R%s W%s", shortCount(uncached), shortCount(session.state.Usage.OutputTokens), shortCount(session.state.Usage.CachedTokens), shortCount(session.state.Usage.CacheWriteTokens))
+	if session.state.Usage.MissingResponses > 0 {
+		fmt.Printf(" !usage:%s", shortCount(session.state.Usage.MissingResponses))
 	}
 	fmt.Println()
 
 	return errors.Join(errs...)
 }
 
-func (agent *Agent) WriteHistoryTo(w io.Writer) error {
-	sess, err := loadSession()
-	if err != nil {
-		return err
-	}
-
-	for _, item := range sess.Messages {
+func (session *Session) WriteHistoryTo(w io.Writer) error {
+	for _, item := range session.state.Messages {
 		switch {
 		case item.OfMessage != nil:
 			if _, err := fmt.Fprintln(w, item.OfMessage.Content.OfString.Value+"\n"); err != nil {
@@ -400,14 +657,14 @@ func (agent *Agent) WriteHistoryTo(w io.Writer) error {
 
 		case item.OfOutputMessage != nil:
 			for _, i := range item.OfOutputMessage.Content {
-				if err := writeTextTo(w, agent, i.OfOutputText.Text); err != nil {
+				if err := writeTextTo(w, i.OfOutputText.Text, session.Config); err != nil {
 					return err
 				}
 			}
 
 		case item.OfFunctionCall != nil:
 			if item.OfFunctionCall.Name == "codemode" {
-				if _, err := getCodemodeExpressions(os.Stdout, agent, item.OfFunctionCall.Arguments, -1, -1, -1); err != nil {
+				if _, err := getCodemodeExpressions(os.Stdout, item.OfFunctionCall.Arguments, session.Config, -1, -1, -1); err != nil {
 					return err
 				}
 			}
@@ -417,37 +674,22 @@ func (agent *Agent) WriteHistoryTo(w io.Writer) error {
 	return nil
 }
 
-func loadSession() (*session, error) {
-	sess := new(session)
-
-	b, err := os.ReadFile(sessionFile)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := json.Unmarshal(b, sess); err != nil {
-		return nil, err
-	}
-
-	return sess, nil
-}
-
-func saveSession(sess *session) error {
-	if !sess.dirty {
+func (session *Session) save() error {
+	if !session.dirty {
 		return nil
 	}
-	b, err := json.Marshal(sess)
+	b, err := json.Marshal(&session.state)
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(sessionFile, b, 0o644); err != nil {
+	if err := os.WriteFile(session.sessionFile, b, 0o644); err != nil {
 		return err
 	}
-	sess.dirty = false
+	session.dirty = false
 	return nil
 }
 
-func (sess *session) recordUsage(raw string) {
+func (session *Session) recordUsage(raw string) {
 	var response struct {
 		Usage *struct {
 			InputTokens  int64 `json:"input_tokens"`
@@ -463,21 +705,21 @@ func (sess *session) recordUsage(raw string) {
 		} `json:"usage"`
 	}
 
-	sess.dirty = true
+	session.dirty = true
 
 	if json.Unmarshal([]byte(raw), &response) != nil || response.Usage == nil {
-		sess.Usage.MissingResponses++
+		session.state.Usage.MissingResponses++
 		return
 	}
 
 	u := response.Usage
-	sess.Usage.Responses++
-	sess.Usage.InputTokens += u.InputTokens
-	sess.Usage.CachedTokens += u.InputDetails.CachedTokens
-	sess.Usage.CacheWriteTokens += u.InputDetails.CacheWriteTokens
-	sess.Usage.OutputTokens += u.OutputTokens
-	sess.Usage.ReasoningTokens += u.OutputDetails.ReasoningTokens
-	sess.Usage.TotalTokens += u.TotalTokens
+	session.state.Usage.Responses++
+	session.state.Usage.InputTokens += u.InputTokens
+	session.state.Usage.CachedTokens += u.InputDetails.CachedTokens
+	session.state.Usage.CacheWriteTokens += u.InputDetails.CacheWriteTokens
+	session.state.Usage.OutputTokens += u.OutputTokens
+	session.state.Usage.ReasoningTokens += u.OutputDetails.ReasoningTokens
+	session.state.Usage.TotalTokens += u.TotalTokens
 }
 
 func shortCount(n int64) string {
@@ -506,12 +748,12 @@ func shortCount(n int64) string {
 	return fmt.Sprintf("%s%.0f%s", sign, value, suffixes[i])
 }
 
-func getCodemodeExpressions(w io.Writer, agent *Agent, arguments string, width, prefixlen, suffixlen int) (exprs string, err error) {
+func getCodemodeExpressions(w io.Writer, arguments string, config *Config, width, prefixlen, suffixlen int) (exprs string, err error) {
 	var args map[string]any
 	json.Unmarshal([]byte(arguments), &args)
 	exprs = fmt.Sprint(args["expressions"])
 
-	if agent.Verbosity == 0 {
+	if config.Verbosity == 0 {
 		e := newline.ReplaceAllString(exprs, " ")
 		e = multispace.ReplaceAllString(e, " ")
 		n := utf8.RuneCountInString(e)
@@ -536,25 +778,25 @@ func getCodemodeExpressions(w io.Writer, agent *Agent, arguments string, width, 
 			fmt.Fprintln(b)
 			_, err = io.Copy(w, b)
 		}
-	} else if agent.Verbosity >= 1 {
+	} else if config.Verbosity >= 1 {
 		_, err = fmt.Fprintf(w, "Evaluate: %s\n", exprs)
 	}
 	return
 }
 
-func writeTextTo(w io.Writer, agent *Agent, text string) error {
+func writeTextTo(w io.Writer, text string, config *Config) error {
 	if text == "" {
 		return nil
 	}
 
 	var (
-		style = !agent.Unstyled
+		style = !config.Unstyled
 		out   string
 		err   error
 	)
 
 	if style {
-		out, err = glamour.Render(text, agent.Glamour.Style)
+		out, err = glamour.Render(text, config.Glamour.Style)
 		style = err == nil
 	}
 	if !style {

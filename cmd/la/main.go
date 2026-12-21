@@ -4,10 +4,12 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strconv"
 	"strings"
 
 	"import.name/confi"
@@ -38,15 +40,19 @@ func main() {
 	}
 
 	var (
-		quiet   bool
-		verbose bool
-		cont    bool
-		history bool
+		quiet      bool
+		verbose    bool
+		newSession bool
+		sessionID  bool
+		cont       bool
+		history    bool
 	)
 
 	flag.Var(confi.Assigner(&agent.Config), "o", "set config option (path.to.key=value)")
 	flag.BoolVar(&quiet, "q", false, "less verbosity")
 	flag.BoolVar(&verbose, "v", false, "more verbosity")
+	flag.BoolVar(&sessionID, "session", false, "print active session id, or activate a session")
+	flag.BoolVar(&newSession, "new", false, "start new blank session")
 	flag.BoolVar(&cont, "c", false, "alias for -continue")
 	flag.BoolVar(&cont, "continue", false, "don't wait for input")
 	flag.BoolVar(&history, "history", false, "print session inputs, outputs and tool calls")
@@ -68,19 +74,60 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, cont, history); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	if err := main2(agent, sessionID, newSession, cont, history); err != nil {
+		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[0], err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, cont, history bool) error {
+func main2(agent *la.Agent, sessionID, newSession, cont, history bool) error {
+	if sessionID {
+		switch len(flag.Args()) {
+		case 0:
+			session, err := agent.OpenSession(".")
+			if err != nil {
+				return err
+			}
+			fmt.Println(session.ID)
+			return nil
+
+		case 1:
+			id, err := strconv.ParseUint(flag.Args()[0], 10, 64)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "%s -session: %v\n", os.Args[0], err)
+				os.Exit(2)
+			}
+			return agent.SetActiveSession(".", id)
+
+		default:
+			fmt.Fprintf(os.Stderr, "%s -session: wrong number of arguments\n", os.Args[0])
+			os.Exit(2)
+		}
+	}
+
+	var (
+		session *la.Session
+		err     error
+	)
+	if !newSession {
+		session, err = agent.OpenSession(".")
+		if err != nil && (cont || history || !errors.Is(err, la.ErrSessionNotFound)) {
+			return err
+		}
+	}
+	if newSession || err != nil {
+		session, err = agent.NewSession(".")
+		if err != nil {
+			return err
+		}
+	}
+
 	if history {
-		return agent.WriteHistoryTo(os.Stdout)
+		return session.WriteHistoryTo(os.Stdout)
 	}
 
 	if agent.Provider.BaseURL == "" && agent.Provider.APIKey == "" {
-		fmt.Fprintln(os.Stderr, "provider.baseurl or provider.apikey must be set")
+		fmt.Fprintf(os.Stderr, "%s: provider.baseurl or provider.apikey must be set\n", os.Args[0])
 		os.Exit(2)
 	}
 
@@ -95,5 +142,5 @@ func main2(agent *la.Agent, cont, history bool) error {
 		input = string(b)
 	}
 
-	return agent.Run(input)
+	return session.Run(input)
 }
