@@ -53,6 +53,7 @@ func main() {
 	flag.BoolVar(&verbose, "v", false, "more verbosity")
 	flag.BoolVar(&sessionID, "session", false, "print active session id, or activate a session")
 	flag.BoolVar(&newSession, "new", false, "start new blank session")
+	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
 	flag.BoolVar(&cont, "c", false, "alias for -continue")
 	flag.BoolVar(&cont, "continue", false, "don't wait for input")
 	flag.BoolVar(&history, "history", false, "print session inputs, outputs and tool calls")

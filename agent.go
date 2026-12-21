@@ -48,6 +48,7 @@ const (
 
 type Agent struct {
 	Config
+	BTW bool
 }
 
 type Config struct {
@@ -84,7 +85,7 @@ type Config struct {
 }
 
 type Session struct {
-	*Config
+	*Agent
 	ID          uint64
 	workdir     string
 	sessionFile string
@@ -160,6 +161,10 @@ var (
 	multispace = regexp.MustCompile(`\s\s+`)
 )
 
+func stringID(id uint64) string {
+	return strconv.FormatUint(id, 10)
+}
+
 func getLatestID(dir string) (uint64, error) {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -232,7 +237,7 @@ func (agent *Agent) NewSession(workdir string) (*Session, error) {
 		}
 
 		sessionID = previousID + 11 + rand.Uint64N(7) // Make subsequent ids look different.
-		sessionDir = path.Join(os.ExpandEnv(sessionsDir), strconv.FormatUint(sessionID, 10))
+		sessionDir = path.Join(os.ExpandEnv(sessionsDir), stringID(sessionID))
 
 		if err := os.Mkdir(sessionDir, 0o700); err == nil {
 			ok = true
@@ -288,7 +293,7 @@ func (agent *Agent) OpenSession(workdir string) (*Session, error) {
 		return nil, err
 	}
 
-	session, err := newSession(agent, path.Join(os.ExpandEnv(sessionsDir), strconv.FormatUint(state.Sessions[0], 10)), workdir)
+	session, err := newSession(agent, path.Join(os.ExpandEnv(sessionsDir), stringID(state.Sessions[0])), workdir)
 	if err != nil {
 		return nil, err
 	}
@@ -355,7 +360,7 @@ func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
 	}
 
 	return &Session{
-		Config:      &agent.Config,
+		Agent:       agent,
 		ID:          id,
 		workdir:     workdir,
 		sessionFile: path.Join(sessionDir, sessionFile),
@@ -475,7 +480,9 @@ func (session *Session) Run(input string) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
-	bumpCore := true
+	coreLoadFile := path.Join(sandboxCoresDir, "load")
+	coreSaveFile := path.Join(sandboxCoresDir, "save")
+	coreAdded := false
 
 loop:
 	for {
@@ -522,7 +529,7 @@ loop:
 
 			for _, i := range item.Content {
 				if i.Type == "output_text" {
-					if err := writeTextTo(os.Stdout, i.Text, session.Config); err != nil {
+					if err := writeTextTo(os.Stdout, i.Text, &session.Config); err != nil {
 						errs = append(errs, err)
 						break loop
 					}
@@ -530,20 +537,30 @@ loop:
 			}
 
 			if call := item.AsFunctionCall(); item.Type == "function_call" && call.Name == "codemode" {
-				exprs, err := getCodemodeExpressions(os.Stdout, call.Arguments, session.Config, width, prefixlen, suffixlen)
+				exprs, err := getCodemodeExpressions(os.Stdout, call.Arguments, &session.Config, width, prefixlen, suffixlen)
 				if err != nil {
 					errs = append(errs, err)
 					break loop
 				}
 
-				for _, name := range []string{"load", "save"} {
-					if err := os.Remove(path.Join(sandboxCoresDir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				if err := removeIfExist(coreLoadFile); err != nil {
+					errs = append(errs, err)
+					break loop
+				}
+
+				if session.BTW && coreAdded {
+					if err := os.Rename(coreSaveFile, coreLoadFile); err != nil {
+						errs = append(errs, err)
+						break loop
+					}
+				} else {
+					if err := os.Link(session.corePath(session.state.Core), coreLoadFile); err != nil {
 						errs = append(errs, err)
 						break loop
 					}
 				}
 
-				if err := os.Link(path.Join(session.coresDir, strconv.FormatUint(session.state.Core, 10)), path.Join(sandboxCoresDir, "load")); err != nil {
+				if err := removeIfExist(coreSaveFile); err != nil {
 					errs = append(errs, err)
 					break loop
 				}
@@ -599,20 +616,22 @@ loop:
 
 				called = true
 
-				core := session.state.Core
-				if bumpCore {
-					core++
-				}
+				if !session.BTW {
+					core := session.state.Core
+					if !coreAdded {
+						core++
+					}
 
-				if err := os.Rename(path.Join(sandboxCoresDir, "save"), path.Join(session.coresDir, strconv.FormatUint(core, 10))); err != nil {
-					errs = append(errs, err)
-					break loop
-				}
+					if err := os.Rename(coreSaveFile, session.corePath(core)); err != nil {
+						errs = append(errs, err)
+						break loop
+					}
 
-				if bumpCore {
-					session.state.Core = core
-					session.dirty = true
-					bumpCore = false
+					if !coreAdded {
+						session.state.Core = core
+						session.dirty = true
+						coreAdded = true
+					}
 				}
 			}
 		}
@@ -657,14 +676,14 @@ func (session *Session) WriteHistoryTo(w io.Writer) error {
 
 		case item.OfOutputMessage != nil:
 			for _, i := range item.OfOutputMessage.Content {
-				if err := writeTextTo(w, i.OfOutputText.Text, session.Config); err != nil {
+				if err := writeTextTo(w, i.OfOutputText.Text, &session.Config); err != nil {
 					return err
 				}
 			}
 
 		case item.OfFunctionCall != nil:
 			if item.OfFunctionCall.Name == "codemode" {
-				if _, err := getCodemodeExpressions(os.Stdout, item.OfFunctionCall.Arguments, session.Config, -1, -1, -1); err != nil {
+				if _, err := getCodemodeExpressions(os.Stdout, item.OfFunctionCall.Arguments, &session.Config, -1, -1, -1); err != nil {
 					return err
 				}
 			}
@@ -674,8 +693,12 @@ func (session *Session) WriteHistoryTo(w io.Writer) error {
 	return nil
 }
 
+func (session *Session) corePath(core uint64) string {
+	return path.Join(session.coresDir, stringID(core))
+}
+
 func (session *Session) save() error {
-	if !session.dirty {
+	if session.BTW || !session.dirty {
 		return nil
 	}
 	b, err := json.Marshal(&session.state)
@@ -782,6 +805,13 @@ func getCodemodeExpressions(w io.Writer, arguments string, config *Config, width
 		_, err = fmt.Fprintf(w, "Evaluate: %s\n", exprs)
 	}
 	return
+}
+
+func removeIfExist(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func writeTextTo(w io.Writer, text string, config *Config) error {
