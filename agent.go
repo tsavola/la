@@ -230,6 +230,28 @@ func getWorkdir(dir string) (workdir, workdirStateDir string, err error) {
 	return
 }
 
+func setWorkdirSession(workdirStateDir string, sessionID uint64) error {
+	stateFile := path.Join(workdirStateDir, workdirStateFile)
+	state := new(WorkdirState)
+
+	if b, err := os.ReadFile(stateFile); err == nil {
+		if err := json.Unmarshal(b, state); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	state.Sessions = slices.Insert(state.Sessions, 0, sessionID)
+
+	b, err := json.Marshal(state)
+	if err != nil {
+		panic(err)
+	}
+
+	return os.WriteFile(stateFile, b, 0o600)
+}
+
 func (agent *Agent) NewSession(workdir string) (*Session, error) {
 	workdir, workdirStateDir, err := getWorkdir(workdir)
 	if err != nil {
@@ -243,49 +265,12 @@ func (agent *Agent) NewSession(workdir string) (*Session, error) {
 		return nil, err
 	}
 
-	var (
-		sessionID  uint64
-		sessionDir string
-		ok         bool
-	)
-	for i := 0; i < 5; i++ {
-		previousID, err := getLatestID(os.ExpandEnv(sessionsDir))
-		if err != nil {
-			return nil, err
-		}
-
-		sessionID = previousID + 11 + rand.Uint64N(7) // Make subsequent ids look different.
-		sessionDir = path.Join(os.ExpandEnv(sessionsDir), stringID(sessionID))
-
-		if err := os.Mkdir(sessionDir, 0o700); err == nil {
-			ok = true
-			break
-		} else if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-	}
-	if !ok {
-		return nil, errors.New("race condition")
-	}
-
-	stateFile := path.Join(workdirStateDir, workdirStateFile)
-	state := new(WorkdirState)
-
-	if b, err := os.ReadFile(stateFile); err == nil {
-		if err := json.Unmarshal(b, state); err != nil {
-			return nil, err
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
+	sessionID, sessionDir, err := newSessionDir()
+	if err != nil {
 		return nil, err
 	}
 
-	state.Sessions = slices.Insert(state.Sessions, 0, sessionID)
-
-	b, err := json.Marshal(state)
-	if err != nil {
-		panic(err)
-	}
-	if err := os.WriteFile(stateFile, b, 0o600); err != nil {
+	if err := setWorkdirSession(workdirStateDir, sessionID); err != nil {
 		return nil, err
 	}
 
@@ -385,6 +370,28 @@ func (agent *Agent) SetActiveSession(workdir, sessionKey string) error {
 	return nil
 }
 
+func newSessionDir() (sessionID uint64, sessionDir string, err error) {
+	realSessionsDir := os.ExpandEnv(sessionsDir)
+
+	for range 5 {
+		previousID, err := getLatestID(realSessionsDir)
+		if err != nil {
+			return 0, "", err
+		}
+
+		id := previousID + 11 + rand.Uint64N(7) // Make subsequent ids look different.
+		dir := path.Join(realSessionsDir, stringID(id))
+
+		if err := os.Mkdir(dir, 0o700); err == nil {
+			return id, dir, nil
+		} else if !errors.Is(err, fs.ErrExist) {
+			return 0, "", err
+		}
+	}
+
+	return 0, "", errors.New("race condition")
+}
+
 func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
 	id, err := strconv.ParseUint(path.Base(sessionDir), 10, 64)
 	if err != nil {
@@ -409,6 +416,53 @@ func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
 		coresDir:    coresDir,
 		sandboxDir:  sandboxDir,
 	}, nil
+}
+
+func (session *Session) Clone(full bool) error {
+	newID, newDir, err := newSessionDir()
+	if err != nil {
+		return err
+	}
+
+	newCoresDir := path.Join(newDir, sessionCoresDir)
+	if err := os.Mkdir(newCoresDir, 0o700); err != nil {
+		return err
+	}
+
+	newSandboxDir := path.Join(newDir, sessionSandboxDir)
+	if err := os.Mkdir(newSandboxDir, 0o700); err != nil {
+		return err
+	}
+
+	if full {
+		for core := range session.state.Core + 1 {
+			if err := os.Link(session.corePath(core), path.Join(newCoresDir, stringID(core))); err != nil {
+				return err
+			}
+		}
+	} else {
+		if err := os.Link(session.corePath(session.state.Core), path.Join(newCoresDir, "0")); err != nil {
+			return err
+		}
+		session.state = SessionState{}
+	}
+
+	session.ID = newID
+	session.sessionFile = path.Join(newDir, sessionFile)
+	session.coresDir = newCoresDir
+	session.sandboxDir = newSandboxDir
+	session.dirty = true
+
+	if err := session.save(); err != nil {
+		return err
+	}
+
+	_, workdirStateDir, err := getWorkdir(session.workdir)
+	if err != nil {
+		return err
+	}
+
+	return setWorkdirSession(workdirStateDir, newID)
 }
 
 func (session *Session) Run(input string) error {
@@ -488,10 +542,13 @@ func (session *Session) Run(input string) error {
 	client := openai.NewClient(options...)
 
 	if session.state.Core == 0 {
-		cmd := exec.Command(session.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", path.Join(session.coresDir, "0")))
-		cmd.Stderr = os.Stderr
-		if err := cmd.Run(); err != nil {
-			return err
+		core := session.corePath(session.state.Core)
+		if _, err := os.Stat(core); errors.Is(err, os.ErrNotExist) {
+			cmd := exec.Command(session.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", core))
+			cmd.Stderr = os.Stderr
+			if err := cmd.Run(); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -515,6 +572,10 @@ func (session *Session) Run(input string) error {
 				},
 			},
 		})
+	}
+
+	if len(session.state.Messages) == 0 {
+		return nil
 	}
 
 	var errs []error

@@ -42,6 +42,8 @@ func main() {
 		quiet      bool
 		verbose    bool
 		newSession bool
+		cloneCore  bool
+		cloneFull  bool
 		useSession string
 		sessionID  bool
 		cont       bool
@@ -54,6 +56,8 @@ func main() {
 	flag.StringVar(&useSession, "s", "", "set active session for this invocation only")
 	flag.BoolVar(&sessionID, "session", false, "print active session id, or activate a session")
 	flag.BoolVar(&newSession, "new", false, "start new blank session")
+	flag.BoolVar(&cloneCore, "clone-core", false, "start new session with current Lisp state but without messages")
+	flag.BoolVar(&cloneFull, "clone", false, "clone active session")
 	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
 	flag.BoolVar(&cont, "c", false, "alias for -continue")
 	flag.BoolVar(&cont, "continue", false, "don't wait for input")
@@ -76,13 +80,13 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, useSession, sessionID, newSession, cont, history); err != nil {
+	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, cont, history); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[0], err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, useSession string, sessionID, newSession, cont, history bool) error {
+func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull, cont, history bool) error {
 	var (
 		session *la.Session
 		err     error
@@ -133,6 +137,12 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cont, hist
 	if history {
 		fmt.Println("History of session:", session.ID)
 		return session.WriteHistoryTo(os.Stdout)
+	}
+
+	if cloneCore || cloneFull {
+		if err := session.Clone(cloneFull); err != nil {
+			return err
+		}
 	}
 
 	if agent.Provider.BaseURL == "" && agent.Provider.APIKey == "" {
