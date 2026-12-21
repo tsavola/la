@@ -190,6 +190,24 @@ func getLatestID(dir string) (uint64, error) {
 	return maxID, nil
 }
 
+func findSessionID(sessionKey string) (uint64, error) {
+	realSessionsDir, err := filepath.EvalSymlinks(os.ExpandEnv(sessionsDir))
+	if err != nil {
+		return 0, err
+	}
+
+	sessionDir, err := filepath.EvalSymlinks(path.Join(realSessionsDir, sessionKey))
+	if err != nil {
+		return 0, err
+	}
+
+	if path.Dir(sessionDir) != realSessionsDir {
+		return 0, fmt.Errorf("session %q does not point to a directory in %s", sessionKey, sessionsDir)
+	}
+
+	return strconv.ParseUint(path.Base(sessionDir), 10, 64)
+}
+
 const pathSeparator = string(os.PathSeparator)
 
 func getWorkdir(dir string) (workdir, workdirStateDir string, err error) {
@@ -274,7 +292,7 @@ func (agent *Agent) NewSession(workdir string) (*Session, error) {
 	return newSession(agent, sessionDir, workdir)
 }
 
-func (agent *Agent) OpenSession(workdir string) (*Session, error) {
+func (agent *Agent) OpenActiveSession(workdir string) (*Session, error) {
 	workdir, workdirStateDir, err := getWorkdir(workdir)
 	if err != nil {
 		return nil, err
@@ -298,18 +316,42 @@ func (agent *Agent) OpenSession(workdir string) (*Session, error) {
 		return nil, err
 	}
 
-	if b, err := os.ReadFile(session.sessionFile); err == nil {
-		if err := json.Unmarshal(b, &session.state); err != nil {
-			return nil, err
-		}
-	} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := session.loadIfExist(); err != nil {
 		return nil, err
 	}
 
 	return session, nil
 }
 
-func (agent *Agent) SetActiveSession(workdir string, sessionID uint64) error {
+func (agent *Agent) OpenSession(workdir, sessionKey string) (*Session, error) {
+	sessionID, err := findSessionID(sessionKey)
+	if err != nil {
+		return nil, err
+	}
+
+	workdir, err = filepath.Abs(workdir)
+	if err != nil {
+		return nil, err
+	}
+
+	session, err := newSession(agent, path.Join(os.ExpandEnv(sessionsDir), stringID(sessionID)), workdir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := session.loadIfExist(); err != nil {
+		return nil, err
+	}
+
+	return session, nil
+}
+
+func (agent *Agent) SetActiveSession(workdir, sessionKey string) error {
+	sessionID, err := findSessionID(sessionKey)
+	if err != nil {
+		return err
+	}
+
 	workdir, workdirStateDir, err := getWorkdir(workdir)
 	if err != nil {
 		return err
@@ -695,6 +737,17 @@ func (session *Session) WriteHistoryTo(w io.Writer) error {
 
 func (session *Session) corePath(core uint64) string {
 	return path.Join(session.coresDir, stringID(core))
+}
+
+func (session *Session) loadIfExist() error {
+	if b, err := os.ReadFile(session.sessionFile); err == nil {
+		if err := json.Unmarshal(b, &session.state); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (session *Session) save() error {

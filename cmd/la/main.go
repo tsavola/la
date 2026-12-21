@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 
 	"import.name/confi"
@@ -43,6 +42,7 @@ func main() {
 		quiet      bool
 		verbose    bool
 		newSession bool
+		useSession string
 		sessionID  bool
 		cont       bool
 		history    bool
@@ -51,6 +51,7 @@ func main() {
 	flag.Var(confi.Assigner(&agent.Config), "o", "set config option (path.to.key=value)")
 	flag.BoolVar(&quiet, "q", false, "less verbosity")
 	flag.BoolVar(&verbose, "v", false, "more verbosity")
+	flag.StringVar(&useSession, "s", "", "set active session for this invocation only")
 	flag.BoolVar(&sessionID, "session", false, "print active session id, or activate a session")
 	flag.BoolVar(&newSession, "new", false, "start new blank session")
 	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
@@ -75,30 +76,39 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, sessionID, newSession, cont, history); err != nil {
+	if err := main2(agent, useSession, sessionID, newSession, cont, history); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[0], err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, sessionID, newSession, cont, history bool) error {
+func main2(agent *la.Agent, useSession string, sessionID, newSession, cont, history bool) error {
+	var (
+		session *la.Session
+		err     error
+	)
+
+	if useSession != "" {
+		session, err = agent.OpenSession(".", useSession)
+		if err != nil {
+			return err
+		}
+	}
+
 	if sessionID {
-		switch len(flag.Args()) {
-		case 0:
-			session, err := agent.OpenSession(".")
-			if err != nil {
-				return err
+		switch {
+		case len(flag.Args()) == 0:
+			if session == nil {
+				session, err = agent.OpenActiveSession(".")
+				if err != nil {
+					return err
+				}
 			}
 			fmt.Println(session.ID)
 			return nil
 
-		case 1:
-			id, err := strconv.ParseUint(flag.Args()[0], 10, 64)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "%s -session: %v\n", os.Args[0], err)
-				os.Exit(2)
-			}
-			return agent.SetActiveSession(".", id)
+		case len(flag.Args()) == 1 && session == nil:
+			return agent.SetActiveSession(".", flag.Args()[0])
 
 		default:
 			fmt.Fprintf(os.Stderr, "%s -session: wrong number of arguments\n", os.Args[0])
@@ -106,12 +116,9 @@ func main2(agent *la.Agent, sessionID, newSession, cont, history bool) error {
 		}
 	}
 
-	var (
-		session *la.Session
-		err     error
-	)
-	if !newSession {
-		session, err = agent.OpenSession(".")
+	err = nil
+	if session == nil && !newSession {
+		session, err = agent.OpenActiveSession(".")
 		if err != nil && (cont || history || !errors.Is(err, la.ErrSessionNotFound)) {
 			return err
 		}
@@ -124,6 +131,7 @@ func main2(agent *la.Agent, sessionID, newSession, cont, history bool) error {
 	}
 
 	if history {
+		fmt.Println("History of session:", session.ID)
 		return session.WriteHistoryTo(os.Stdout)
 	}
 
