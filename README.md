@@ -2,8 +2,6 @@
 
 AI agent prototype. Based on Common Lisp evaluation which does all the work ("code mode"). Each agent invocation takes one prompt, processes it, and exits. The lisp state persists across invocations.
 
-Session state is stored in current working directory: LLM context (message history) in file `.la.session` and lisp state in file `.la.core`.
-
 The lisp evaluation is sandboxed with limited read-only access to operating system directories, and write access to the current working directory. Networking is disabled by default.
 
 Requires Linux, Steel Bank Common Lisp (sbcl) and Bubblewrap (bwrap). Building requires Go. Uses OpenAI API library, but tested with llama.cpp server.
