@@ -138,7 +138,6 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 	}
 
 	if history {
-		fmt.Println("History of session:", session.ID)
 		return session.WriteHistoryTo(os.Stdout)
 	}
 

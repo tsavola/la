@@ -473,7 +473,7 @@ func (session *Session) Clone(ctx Context, full bool) error {
 	session.sandboxDir = newSandboxDir
 	session.dirty = true
 
-	if err := session.save(!full); err != nil {
+	if err := session.save(true); err != nil {
 		return err
 	}
 
@@ -573,6 +573,10 @@ func (session *Session) Run(ctx Context, input string) error {
 			if err := cmd.Run(); err != nil {
 				return err
 			}
+		}
+
+		if err := session.save(true); err != nil {
+			return err
 		}
 	}
 
@@ -791,7 +795,16 @@ loop:
 }
 
 func (session *Session) WriteHistoryTo(w io.Writer) error {
-	for _, item := range session.state.Messages {
+	messagePoints := make(map[int]int, len(session.state.Points)) // Message index mapped to point index.
+	for i, x := range session.state.Points {
+		messagePoints[x.MessageCount] = i
+	}
+
+	for i, item := range session.state.Messages {
+		if pointIndex, found := messagePoints[i]; found {
+			fmt.Fprintf(w, "--- Point #%d %d ---\n\n", pointIndex, -(len(session.state.Points) - 1 - pointIndex))
+		}
+
 		switch {
 		case item.OfMessage != nil:
 			if _, err := fmt.Fprintln(w, item.OfMessage.Content.OfString.Value+"\n"); err != nil {
