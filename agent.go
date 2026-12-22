@@ -626,7 +626,7 @@ loop:
 		called := false
 
 		for _, item := range response.Output {
-			if item.Type == "reasoning" && session.Verbosity >= 0 {
+			if item.Type == "reasoning" && session.Verbosity >= 1 {
 				fmt.Println("Reasoning")
 			}
 
