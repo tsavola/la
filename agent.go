@@ -5,7 +5,6 @@ package la
 
 import (
 	"bytes"
-	"context"
 	_ "embed"
 	"encoding/json/v2"
 	"errors"
@@ -15,14 +14,12 @@ import (
 	"math/rand/v2"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"unicode/utf8"
 
 	"charm.land/glamour/v2"
@@ -30,6 +27,8 @@ import (
 	"github.com/openai/openai-go/v4/option"
 	"github.com/openai/openai-go/v4/responses"
 	"golang.org/x/term"
+
+	. "import.name/type/context"
 )
 
 var ErrSessionNotFound = errors.New("session not found")
@@ -78,6 +77,8 @@ type Config struct {
 		Options    []string
 		InitScript string
 	}
+
+	Compression CompressionConfig
 
 	Glamour struct {
 		Style string
@@ -165,6 +166,10 @@ func stringID(id uint64) string {
 	return strconv.FormatUint(id, 10)
 }
 
+func parseID(s string) (uint64, error) {
+	return strconv.ParseUint(s, 10, 64)
+}
+
 func getLatestID(dir string) (uint64, error) {
 	d, err := os.Open(dir)
 	if err != nil {
@@ -182,7 +187,7 @@ func getLatestID(dir string) (uint64, error) {
 
 	var maxID uint64
 	for _, e := range entries {
-		if n, err := strconv.ParseUint(e.Name(), 10, 64); err == nil && n > maxID {
+		if n, err := parseID(e.Name()); err == nil && n > maxID {
 			maxID = n
 		}
 	}
@@ -205,7 +210,7 @@ func findSessionID(sessionKey string) (uint64, error) {
 		return 0, fmt.Errorf("session %q does not point to a directory in %s", sessionKey, sessionsDir)
 	}
 
-	return strconv.ParseUint(path.Base(sessionDir), 10, 64)
+	return parseID(path.Base(sessionDir))
 }
 
 const pathSeparator = string(os.PathSeparator)
@@ -393,7 +398,7 @@ func newSessionDir() (sessionID uint64, sessionDir string, err error) {
 }
 
 func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
-	id, err := strconv.ParseUint(path.Base(sessionDir), 10, 64)
+	id, err := parseID(path.Base(sessionDir))
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +423,13 @@ func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
 	}, nil
 }
 
-func (session *Session) Clone(full bool) error {
+func (session *Session) Clone(ctx Context, full bool) error {
+	if full {
+		if err := compressCores(ctx, session.coresDir, session.state.Core, session.Compression); err != nil {
+			return err
+		}
+	}
+
 	newID, newDir, err := newSessionDir()
 	if err != nil {
 		return err
@@ -436,9 +447,12 @@ func (session *Session) Clone(full bool) error {
 
 	if full {
 		for core := range session.state.Core + 1 {
-			if err := os.Link(session.corePath(core), path.Join(newCoresDir, stringID(core))); err != nil {
+			if err := os.Link(session.corePath(core)+compressedSuffix, path.Join(newCoresDir, stringID(core))+compressedSuffix); err != nil {
 				return err
 			}
+		}
+		if err := os.Link(session.corePath(session.state.Core), path.Join(newCoresDir, stringID(session.state.Core))); err != nil {
+			return err
 		}
 	} else {
 		if err := os.Link(session.corePath(session.state.Core), path.Join(newCoresDir, "0")); err != nil {
@@ -462,10 +476,14 @@ func (session *Session) Clone(full bool) error {
 		return err
 	}
 
-	return setWorkdirSession(workdirStateDir, newID)
+	if err := setWorkdirSession(workdirStateDir, newID); err != nil {
+		return err
+	}
+
+	return compressCores(ctx, session.coresDir, session.state.Core, session.Compression)
 }
 
-func (session *Session) Run(input string) error {
+func (session *Session) Run(ctx Context, input string) error {
 	if session.SBCL.Command == "" {
 		session.SBCL.Command = defaultSBCL
 	}
@@ -579,9 +597,6 @@ func (session *Session) Run(input string) error {
 	}
 
 	var errs []error
-
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-	defer cancel()
 
 	coreLoadFile := path.Join(sandboxCoresDir, "load")
 	coreSaveFile := path.Join(sandboxCoresDir, "save")

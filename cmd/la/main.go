@@ -4,12 +4,16 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"path"
 	"strings"
+	"syscall"
 
 	"import.name/confi"
 	"import.name/la"
@@ -80,7 +84,7 @@ func main() {
 	}
 
 	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, cont, history); err != nil {
-		fmt.Fprintf(os.Stderr, "%s: %v\n", os.Args[0], err)
+		fmt.Fprintf(os.Stderr, "%s: %v\n", path.Base(os.Args[0]), err)
 		os.Exit(1)
 	}
 }
@@ -114,7 +118,7 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 			return agent.SetActiveSession(".", flag.Args()[0])
 
 		default:
-			fmt.Fprintf(os.Stderr, "%s -session: wrong number of arguments\n", os.Args[0])
+			fmt.Fprintf(os.Stderr, "%s -session: wrong number of arguments\n", path.Base(os.Args[0]))
 			os.Exit(2)
 		}
 	}
@@ -138,27 +142,48 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 		return session.WriteHistoryTo(os.Stdout)
 	}
 
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
 	if cloneCore || cloneFull {
-		if err := session.Clone(cloneFull); err != nil {
+		if err := session.Clone(ctx, cloneFull); err != nil {
 			return err
 		}
 	}
 
 	if agent.Provider.BaseURL == "" && agent.Provider.APIKey == "" {
-		fmt.Fprintf(os.Stderr, "%s: provider.baseurl or provider.apikey must be set\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "%s: provider.baseurl or provider.apikey must be set\n", path.Base(os.Args[0]))
 		os.Exit(2)
 	}
+
+	compression := session.CompressCores(ctx)
+	defer func() {
+		if err := <-compression; err != nil {
+			fmt.Fprintf(os.Stderr, "Core compression error: %v\n", err)
+		}
+	}()
+	defer cancel() // Break compression loop early.
 
 	var input string
 	if len(flag.Args()) > 0 {
 		input = strings.Join(flag.Args(), " ")
 	} else if !cont {
+		go func() {
+			<-ctx.Done()
+			os.Stdin.Close()
+		}()
 		b, err := io.ReadAll(os.Stdin)
+		select {
+		case <-ctx.Done():
+			return nil
+		default:
+		}
 		if err != nil {
+			fmt.Printf("%v, %#v\n", err, err)
 			return err
 		}
 		input = string(b)
 	}
 
-	return session.Run(input)
+	return session.Run(ctx, input)
 }

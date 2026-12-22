@@ -127,3 +127,5 @@ golang.org/x/text v0.44.0 h1:YItdp/mQNGnsmrgpcdA5yQ3bnRxCfo/Tj/iByGW9GGo=
 golang.org/x/text v0.44.0/go.mod h1:S4FR1waQ9LbjQTls97SyRjDaUUVkaM+cXwwuG/G+MwY=
 import.name/confi v1.6.0 h1:zQ3ki06ZDp4+ohhlNqC07nzwY70WaQmSoXr9xiIu7ec=
 import.name/confi v1.6.0/go.mod h1:jeyJVWX3Z5bFX91LPdetqunSrmgrWztnrgUQbQM/bJo=
+import.name/type v1.0.0 h1:BVzwym9NTPSwlazSsGsFhZxzmL1WvUuFtp8jDfOg9wo=
+import.name/type v1.0.0/go.mod h1:EaX0pjNdK+nB33MXG0HwWRlRqRVHYoKgrWkbmWgr5qY=
