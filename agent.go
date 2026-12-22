@@ -99,7 +99,13 @@ type Session struct {
 type SessionState struct {
 	Core     uint64
 	Messages []responses.ResponseInputItemUnionParam
+	Points   []SessionPoint
 	Usage    SessionUsage
+}
+
+type SessionPoint struct {
+	MessageCount int
+	Core         uint64
 }
 
 type SessionUsage struct {
@@ -467,7 +473,7 @@ func (session *Session) Clone(ctx Context, full bool) error {
 	session.sandboxDir = newSandboxDir
 	session.dirty = true
 
-	if err := session.save(); err != nil {
+	if err := session.save(!full); err != nil {
 		return err
 	}
 
@@ -754,7 +760,7 @@ loop:
 			}
 		}
 
-		if err := session.save(); err != nil {
+		if err := session.save(false); err != nil {
 			errs = append(errs, err)
 			break
 		}
@@ -770,7 +776,7 @@ loop:
 		}
 	}
 
-	if err := session.save(); err != nil {
+	if err := session.save(true); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -826,10 +832,27 @@ func (session *Session) loadIfExist() error {
 	return nil
 }
 
-func (session *Session) save() error {
-	if session.BTW || !session.dirty {
+func (session *Session) save(addPoint bool) error {
+	if session.BTW {
 		return nil
 	}
+
+	if addPoint {
+		point := SessionPoint{
+			MessageCount: len(session.state.Messages),
+			Core:         session.state.Core,
+		}
+
+		if len(session.state.Points) == 0 || session.state.Points[len(session.state.Points)-1] != point {
+			session.state.Points = append(session.state.Points, point)
+			session.dirty = true
+		}
+	}
+
+	if !session.dirty {
+		return nil
+	}
+
 	b, err := json.Marshal(&session.state)
 	if err != nil {
 		return err
