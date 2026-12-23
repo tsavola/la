@@ -17,7 +17,7 @@ import (
 const (
 	defaultZstd             = "zstd"
 	defaultCompressionLevel = 19
-	compressedSuffix        = ".zstd"
+	compressedSuffix        = ".zst"
 )
 
 type CompressionConfig struct {
