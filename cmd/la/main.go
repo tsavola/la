@@ -4,14 +4,12 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path"
 	"strconv"
@@ -21,14 +19,10 @@ import (
 	"golang.org/x/term"
 	"import.name/confi"
 	"import.name/la"
-
-	. "import.name/type/context"
 )
 
 const (
-	configFile  = "${XDG_CONFIG_HOME}/la/config.toml"
-	messagesDir = "${HOME}/.la/messages"
-	messageFile = "la-message.md"
+	configFile = "${XDG_CONFIG_HOME}/la/config.toml"
 )
 
 const sessionUsageLegend = `
@@ -188,11 +182,14 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 	defer cancel() // Break compression loop early.
 
 	var input string
+
 	if len(flag.Args()) > 0 {
 		input = strings.Join(flag.Args(), " ")
 	} else if !cont {
+		var b []byte
+
 		if term.IsTerminal(int(os.Stdin.Fd())) {
-			input, err = editMessage(ctx)
+			b, err = session.MessageFromEditor(ctx)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -207,7 +204,7 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 				os.Stdin.Close()
 			}()
 
-			b, err := io.ReadAll(os.Stdin)
+			b, err = io.ReadAll(os.Stdin)
 			select {
 			case <-ctx.Done():
 				return nil
@@ -216,55 +213,10 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 			if err != nil {
 				return err
 			}
-
-			input = string(b)
 		}
+
+		input = string(b)
 	}
 
 	return session.Run(ctx, input)
-}
-
-func editMessage(ctx Context) (input string, err error) {
-	editor := os.Getenv("EDITOR")
-	if editor == "" {
-		return "", errors.New("EDITOR environment variable not set")
-	}
-
-	dir := os.ExpandEnv(messagesDir)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", err
-	}
-
-	tmpdir, err := os.MkdirTemp(dir, "")
-	if err != nil {
-		return "", err
-	}
-	defer os.RemoveAll(tmpdir)
-
-	filename := path.Join(tmpdir, messageFile)
-
-	f, err := os.Create(filename)
-	if err != nil {
-		return "", err
-	}
-	f.Close()
-
-	cmd := exec.CommandContext(ctx, editor, filename)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("%s: %w", editor, err)
-	}
-
-	b, err := os.ReadFile(filename)
-	if err != nil {
-		return "", err
-	}
-
-	if len(bytes.TrimSpace(b)) == 0 {
-		return "", errors.New("message was empty")
-	}
-
-	return string(b), nil
 }

@@ -78,6 +78,8 @@ type Config struct {
 		InitScript string
 	}
 
+	Editor EditorConfig
+
 	Compression CompressionConfig
 
 	Glamour struct {
