@@ -155,3 +155,64 @@ func compressCoreList(ctx Context, coresDir string, cores []uint64, config Compr
 
 	return nil
 }
+
+func linkOrDecompress(compressedCoresDir string, compressedCore uint64, destDir, destFile string, config CompressionConfig) error {
+	if config.Zstd.Command == "" {
+		config.Zstd.Command = defaultZstd
+	}
+
+	dest := path.Join(destDir, destFile)
+
+	if err := os.Link(path.Join(compressedCoresDir, stringID(compressedCore)), dest); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	tmp, err := os.MkdirTemp(destDir, ".decompress-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+
+	for core := range compressedCore + 1 {
+		var (
+			object    string
+			patchFrom string
+		)
+		if core == compressedCore {
+			object = dest
+		} else {
+			object = path.Join(tmp, stringID(core))
+		}
+		if core > 0 {
+			patchFrom = path.Join(tmp, stringID(core-1))
+		}
+
+		args := []string{
+			"--decompress",
+			"--force",
+			"--quiet",
+			"-o", object,
+			"--", path.Join(compressedCoresDir, stringID(core)) + compressedSuffix,
+		}
+		if config.Zstd.Memory > 0 {
+			args = slices.Insert(args, 0, fmt.Sprintf("--memory=%dMiB", config.Zstd.Memory))
+		}
+		if patchFrom != "" {
+			args = slices.Insert(args, 0, "--patch-from")
+			args = slices.Insert(args, 1, patchFrom)
+		}
+
+		cmd := exec.Command(config.Zstd.Command, args...)
+		if b, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("%s%w", string(b), err)
+		}
+
+		if patchFrom != "" {
+			if err := os.Remove(patchFrom); err != nil {
+				return err
+			}
+		}
+	}
+
+	return nil
+}

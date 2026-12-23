@@ -430,11 +430,40 @@ func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
 }
 
 func (session *Session) Clone(ctx Context, full bool) error {
+	if len(session.state.Points) == 0 {
+		return errors.New("session is empty")
+	}
+
 	if full {
 		if err := compressCores(ctx, session.coresDir, session.state.Core, session.Compression); err != nil {
 			return err
 		}
 	}
+
+	return session.fork(ctx, len(session.state.Points)-1, full)
+}
+
+// Fork interprets point 0 as start of session.
+func (session *Session) Fork(ctx Context, point int) error {
+	var index int
+
+	if point >= 0 {
+		index = point
+		if index >= len(session.state.Points) {
+			return fmt.Errorf("session point index %d out of bounds", index)
+		}
+	} else {
+		index = len(session.state.Points) + point
+		if index < 0 {
+			return fmt.Errorf("session point offset %d (index %d) out of bounds", point, index)
+		}
+	}
+
+	return session.fork(ctx, index, true)
+}
+
+func (session *Session) fork(ctx Context, pointIndex int, full bool) error {
+	point := session.state.Points[pointIndex]
 
 	newID, newDir, err := newSessionDir()
 	if err != nil {
@@ -452,18 +481,26 @@ func (session *Session) Clone(ctx Context, full bool) error {
 	}
 
 	if full {
-		for core := range session.state.Core + 1 {
+		for core := range point.Core + 1 {
 			if err := os.Link(session.corePath(core)+compressedSuffix, path.Join(newCoresDir, stringID(core))+compressedSuffix); err != nil {
 				return err
 			}
 		}
-		if err := os.Link(session.corePath(session.state.Core), path.Join(newCoresDir, stringID(session.state.Core))); err != nil {
+
+		if err := linkOrDecompress(session.coresDir, point.Core, newCoresDir, stringID(point.Core), session.Compression); err != nil {
 			return err
+		}
+
+		session.state = SessionState{
+			Core:     point.Core,
+			Messages: session.state.Messages[:point.MessageCount],
+			Points:   session.state.Points[:pointIndex+1],
 		}
 	} else {
-		if err := os.Link(session.corePath(session.state.Core), path.Join(newCoresDir, "0")); err != nil {
+		if err := linkOrDecompress(session.coresDir, point.Core, newCoresDir, "0", session.Compression); err != nil {
 			return err
 		}
+
 		session.state = SessionState{}
 	}
 

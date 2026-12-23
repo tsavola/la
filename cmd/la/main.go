@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -48,6 +49,7 @@ func main() {
 		newSession bool
 		cloneCore  bool
 		cloneFull  bool
+		fork       string
 		useSession string
 		sessionID  bool
 		cont       bool
@@ -62,6 +64,7 @@ func main() {
 	flag.BoolVar(&newSession, "new", false, "start new blank session")
 	flag.BoolVar(&cloneCore, "clone-core", false, "start new session with current Lisp state but without messages")
 	flag.BoolVar(&cloneFull, "clone", false, "clone active session")
+	flag.StringVar(&fork, "fork", "", "fork active session at specific point (index or negative offset)")
 	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
 	flag.BoolVar(&cont, "c", false, "don't wait for input (continue without new message when no arguments supplied)")
 	flag.BoolVar(&history, "history", false, "print session inputs, outputs and tool calls")
@@ -83,13 +86,13 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, cont, history); err != nil {
+	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, cont, history); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", path.Base(os.Args[0]), err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull, cont, history bool) error {
+func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork string, cont, history bool) error {
 	var (
 		session *la.Session
 		err     error
@@ -143,6 +146,18 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
+
+	if fork != "" {
+		point, err := strconv.Atoi(fork)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s -fork: %v\n", path.Base(os.Args[0]), err)
+			os.Exit(2)
+		}
+
+		if err := session.Fork(ctx, point); err != nil {
+			return err
+		}
+	}
 
 	if cloneCore || cloneFull {
 		if err := session.Clone(ctx, cloneFull); err != nil {
