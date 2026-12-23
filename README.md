@@ -194,5 +194,3 @@ $ echo "summarize the custom functions and data your lisp state" | la
   • Price model: geometric Brownian motion with momentum-as-drift
 
 ```
-
-If writing the prompt interactively to stdin, terminate it with Ctrl-D.
