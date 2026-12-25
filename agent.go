@@ -40,13 +40,13 @@ const (
 	sessionCoresDir   = "cores"        // Absolute path: sessionsDir/ID/sessionCoresDir
 	sessionSandboxDir = "sandbox"      // Absolute path: sessionsDir/ID/sessionSandboxDir
 	workdirStateFile  = "$.json"       // Absolute path: workdirsDir/PATH/workdirStateFile
-	defaultSBCL       = "sbcl"
-	defaultBubblewrap = "bwrap"
 	stdoutLimit       = 10000
 )
 
 var (
-	defaultPager = []string{"less", "--chop-long-lines", "--RAW-CONTROL-CHARS"}
+	defaultSBCL       = []string{"sbcl"}
+	defaultBubblewrap = []string{"bwrap"}
+	defaultPager      = []string{"less", "--chop-long-lines", "--RAW-CONTROL-CHARS"}
 )
 
 type Agent struct {
@@ -73,11 +73,11 @@ type Config struct {
 	}
 
 	SBCL struct {
-		Command string
+		Command []string
 	}
 
 	Bubblewrap struct {
-		Command    string
+		Command    []string
 		Options    []string
 		InitScript string
 	}
@@ -582,10 +582,10 @@ func (session *Session) pointAsIndex(point int) (int, error) {
 }
 
 func (session *Session) Run(ctx Context, input string) error {
-	if session.SBCL.Command == "" {
+	if len(session.SBCL.Command) == 0 {
 		session.SBCL.Command = defaultSBCL
 	}
-	if session.Bubblewrap.Command == "" {
+	if len(session.Bubblewrap.Command) == 0 {
 		session.Bubblewrap.Command = defaultBubblewrap
 	}
 
@@ -599,7 +599,11 @@ func (session *Session) Run(ctx Context, input string) error {
 		}
 	}()
 
-	sbclScript := fmt.Sprintf("%s --core /agent/cores/load --noinform --script /agent/codemode.lisp\n", session.SBCL.Command)
+	sbclQuoted := make([]string, 0, len(session.SBCL.Command))
+	for _, s := range session.SBCL.Command {
+		sbclQuoted = append(sbclQuoted, "'"+strings.ReplaceAll(s, `'`, `'\''`)+"'")
+	}
+	sbclScript := fmt.Sprintf("%s --core /agent/cores/load --noinform --script /agent/codemode.lisp\n", strings.Join(sbclQuoted, " "))
 
 	if session.Bubblewrap.InitScript != "" {
 		b, err := os.ReadFile(os.ExpandEnv(session.Bubblewrap.InitScript))
@@ -616,28 +620,32 @@ func (session *Session) Run(ctx Context, input string) error {
 	suffixlen := (width - 3) / 2
 	prefixlen := width - 3 - suffixlen
 
-	bwrapOpts := append(append([]string{
-		"--die-with-parent",
-		"--unshare-all",
-		"--dev", "/dev",
-		"--proc", "/proc",
-		"--ro-bind", "/etc/localtime", "/etc/localtime",
-		"--ro-bind", "/usr", "/usr",
-		"--symlink", "usr/bin", "/bin",
-		"--symlink", "usr/lib", "/lib",
-		"--symlink", "usr/lib64", "/lib64",
-		"--symlink", "usr/sbin", "/sbin",
-		"--dir", "/tmp",
-		"--dir", "/var/tmp",
-		"--dir", os.Getenv("HOME"),
-	}, session.Bubblewrap.Options...),
+	bwrapOpts := slices.Concat(
+		slices.Clip(session.Bubblewrap.Command[1:]),
+		[]string{
+			"--die-with-parent",
+			"--unshare-all",
+			"--dev", "/dev",
+			"--proc", "/proc",
+			"--ro-bind", "/etc/localtime", "/etc/localtime",
+			"--ro-bind", "/usr", "/usr",
+			"--symlink", "usr/bin", "/bin",
+			"--symlink", "usr/lib", "/lib",
+			"--symlink", "usr/lib64", "/lib64",
+			"--symlink", "usr/sbin", "/sbin",
+			"--dir", "/tmp",
+			"--dir", "/var/tmp",
+			"--dir", os.Getenv("HOME"),
+		},
+		session.Bubblewrap.Options,
 		[]string{
 			"--ro-bind-data", "3", "/agent/codemode.lisp", // See SBCL invocation ExtraFiles.
 			"--bind", sandboxCoresDir, "/agent/cores",
 			"--bind", session.workdir, session.workdir,
 			"--chdir", session.workdir,
 			"/bin/sh", "-eu", "-c", sbclScript, "sh",
-		}...)
+		},
+	)
 
 	options := openai.DefaultClientOptions()
 	if session.Provider.BaseURL != "" {
@@ -660,7 +668,7 @@ func (session *Session) Run(ctx Context, input string) error {
 	if session.state.Core == 0 {
 		core := session.corePath(session.state.Core)
 		if _, err := os.Stat(core); errors.Is(err, os.ErrNotExist) {
-			cmd := exec.Command(session.SBCL.Command, "--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", core))
+			cmd := exec.Command(session.SBCL.Command[0], append(slices.Clip(session.SBCL.Command[1:]), []string{"--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", core)}...)...)
 			cmd.Stderr = os.Stderr
 			if err := cmd.Run(); err != nil {
 				return err
@@ -787,7 +795,7 @@ loop:
 
 				var stdout, stderr bytes.Buffer
 
-				cmd := exec.Command(session.Bubblewrap.Command, bwrapOpts...)
+				cmd := exec.Command(session.Bubblewrap.Command[0], bwrapOpts...)
 				cmd.Stdin = bytes.NewBufferString(fmt.Sprintf("(progn %s)", exprs))
 				cmd.Stdout = &stdout
 				cmd.Stderr = &stderr

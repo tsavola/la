@@ -25,7 +25,7 @@ const (
 )
 
 type EditorConfig struct {
-	Command  string
+	Command  []string
 	Filename string
 	History  int
 	Comment  string
@@ -34,11 +34,12 @@ type EditorConfig struct {
 var lineStart = regexp.MustCompile(`(?m)^`)
 
 func (session *Session) MessageFromEditor(ctx Context) ([]byte, error) {
-	if session.Editor.Command == "" {
-		session.Editor.Command = os.Getenv("EDITOR")
-		if session.Editor.Command == "" {
+	if len(session.Editor.Command) == 0 {
+		editor := os.Getenv("EDITOR")
+		if editor == "" {
 			return nil, errors.New("EDITOR environment variable not set")
 		}
+		session.Editor.Command = []string{editor}
 	}
 	if session.Editor.Filename == "" {
 		session.Editor.Filename = defaultEditorFilename
@@ -117,7 +118,7 @@ func (session *Session) MessageFromEditor(ctx Context) ([]byte, error) {
 		}
 	}
 
-	cmd := exec.CommandContext(ctx, session.Editor.Command, filename)
+	cmd := exec.CommandContext(ctx, session.Editor.Command[0], append(slices.Clip(session.Editor.Command[1:]), filename)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

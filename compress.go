@@ -15,14 +15,15 @@ import (
 )
 
 const (
-	defaultZstd             = "zstd"
 	defaultCompressionLevel = 19
 	compressedSuffix        = ".zst"
 )
 
+var defaultZstd = []string{"zstd"}
+
 type CompressionConfig struct {
 	Zstd struct {
-		Command string
+		Command []string
 		Level   int
 		Max     bool
 		Threads int
@@ -82,7 +83,7 @@ func listUncompressedCores(coresDir string, latestCore uint64) ([]uint64, error)
 }
 
 func compressCoreList(ctx Context, coresDir string, cores []uint64, config CompressionConfig) error {
-	if config.Zstd.Command == "" {
+	if len(config.Zstd.Command) == 0 {
 		config.Zstd.Command = defaultZstd
 	}
 	if config.Zstd.Level == 0 {
@@ -133,7 +134,7 @@ func compressCoreList(ctx Context, coresDir string, cores []uint64, config Compr
 			}
 
 			// Don't use ctx; break only between iterations.
-			cmd := exec.Command(config.Zstd.Command, args...)
+			cmd := exec.Command(config.Zstd.Command[0], append(slices.Clip(config.Zstd.Command[1:]), args...)...)
 			if b, err := cmd.CombinedOutput(); err != nil {
 				return fmt.Errorf("%s%w", string(b), err)
 			}
@@ -175,7 +176,7 @@ func linkOrDecompress(compressedCoresDir string, compressedCore uint64, destDir,
 }
 
 func decompress(compressedCoresDir string, compressedCore uint64, destDir, destFile string, config CompressionConfig) error {
-	if config.Zstd.Command == "" {
+	if len(config.Zstd.Command) == 0 {
 		config.Zstd.Command = defaultZstd
 	}
 
@@ -214,7 +215,7 @@ func decompress(compressedCoresDir string, compressedCore uint64, destDir, destF
 			args = slices.Insert(args, 1, patchFrom)
 		}
 
-		cmd := exec.Command(config.Zstd.Command, args...)
+		cmd := exec.Command(config.Zstd.Command[0], append(slices.Clip(config.Zstd.Command[1:]), args...)...)
 		if b, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("%s%w", string(b), err)
 		}
