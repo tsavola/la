@@ -156,15 +156,27 @@ func compressCoreList(ctx Context, coresDir string, cores []uint64, config Compr
 	return nil
 }
 
-func linkOrDecompress(compressedCoresDir string, compressedCore uint64, destDir, destFile string, config CompressionConfig) error {
-	if config.Zstd.Command == "" {
-		config.Zstd.Command = defaultZstd
+func decompressIfNotExist(coresDir string, core uint64, config CompressionConfig) error {
+	filename := stringID(core)
+
+	if _, err := os.Stat(path.Join(coresDir, filename)); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
 
-	dest := path.Join(destDir, destFile)
+	return decompress(coresDir, core, coresDir, filename, config)
+}
 
-	if err := os.Link(path.Join(compressedCoresDir, stringID(compressedCore)), dest); err == nil || !errors.Is(err, os.ErrNotExist) {
+func linkOrDecompress(compressedCoresDir string, compressedCore uint64, destDir, destFile string, config CompressionConfig) error {
+	if err := os.Link(path.Join(compressedCoresDir, stringID(compressedCore)), path.Join(destDir, destFile)); err == nil || !errors.Is(err, os.ErrNotExist) {
 		return err
+	}
+
+	return decompress(compressedCoresDir, compressedCore, destDir, destFile, config)
+}
+
+func decompress(compressedCoresDir string, compressedCore uint64, destDir, destFile string, config CompressionConfig) error {
+	if config.Zstd.Command == "" {
+		config.Zstd.Command = defaultZstd
 	}
 
 	tmp, err := os.MkdirTemp(destDir, ".decompress-*")
@@ -179,7 +191,7 @@ func linkOrDecompress(compressedCoresDir string, compressedCore uint64, destDir,
 			patchFrom string
 		)
 		if core == compressedCore {
-			object = dest
+			object = path.Join(destDir, destFile)
 		} else {
 			object = path.Join(tmp, stringID(core))
 		}

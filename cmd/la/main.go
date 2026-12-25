@@ -53,6 +53,7 @@ func main() {
 		cloneCore  bool
 		cloneFull  bool
 		fork       string
+		rewind     string
 		useSession string
 		sessionID  bool
 		cont       bool
@@ -68,6 +69,7 @@ func main() {
 	flag.BoolVar(&cloneCore, "clone-core", false, "start new session with current Lisp state but without messages")
 	flag.BoolVar(&cloneFull, "clone", false, "clone active session")
 	flag.StringVar(&fork, "fork", "", "fork active session at specific point (index or negative offset)")
+	flag.StringVar(&rewind, "r", "", "rewind session to specific point (index or negative offset)")
 	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
 	flag.BoolVar(&cont, "c", false, "don't wait for input (continue without new message when no arguments supplied)")
 	flag.BoolVar(&log, "l", false, "print log of session's inputs, outputs and tool calls")
@@ -89,13 +91,13 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, cont, log); err != nil {
+	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, rewind, cont, log); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", path.Base(os.Args[0]), err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork string, cont, log bool) error {
+func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork, rewind string, cont, log bool) error {
 	var (
 		session *la.Session
 		err     error
@@ -158,6 +160,18 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 		}
 
 		if err := session.Fork(ctx, point); err != nil {
+			return err
+		}
+	}
+
+	if rewind != "" {
+		point, err := strconv.Atoi(rewind)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "%s -r: %v\n", path.Base(os.Args[0]), err)
+			os.Exit(2)
+		}
+
+		if err := session.Rewind(ctx, point); err != nil {
 			return err
 		}
 	}

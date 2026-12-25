@@ -447,18 +447,9 @@ func (session *Session) Clone(ctx Context, full bool) error {
 
 // Fork interprets point 0 as start of session.
 func (session *Session) Fork(ctx Context, point int) error {
-	var index int
-
-	if point >= 0 {
-		index = point
-		if index >= len(session.state.Points) {
-			return fmt.Errorf("session point index %d out of bounds", index)
-		}
-	} else {
-		index = len(session.state.Points) + point
-		if index < 0 {
-			return fmt.Errorf("session point offset %d (index %d) out of bounds", point, index)
-		}
+	index, err := session.pointAsIndex(point)
+	if err != nil {
+		return err
 	}
 
 	return session.fork(ctx, index, true)
@@ -526,6 +517,56 @@ func (session *Session) fork(ctx Context, pointIndex int, full bool) error {
 	}
 
 	return compressCores(ctx, session.coresDir, session.state.Core, session.Compression)
+}
+
+// Rewind interprets point 0 as start of session.
+func (session *Session) Rewind(ctx Context, point int) error {
+	index, err := session.pointAsIndex(point)
+	if err != nil {
+		return err
+	}
+
+	p := session.state.Points[index]
+
+	if err := decompressIfNotExist(session.coresDir, p.Core, session.Compression); err != nil {
+		return err
+	}
+
+	oldCore := session.state.Core
+
+	session.state = SessionState{
+		Core:     p.Core,
+		Messages: session.state.Messages[:p.MessageCount],
+		Points:   session.state.Points[:index+1],
+	}
+	session.dirty = true
+
+	if err := session.save(false); err != nil {
+		return err
+	}
+
+	for core := p.Core + 1; core <= oldCore; core++ {
+		filename := session.corePath(core)
+		os.Remove(filename)
+		os.Remove(filename + compressedSuffix)
+	}
+
+	return nil
+}
+
+func (session *Session) pointAsIndex(point int) (int, error) {
+	if point >= 0 {
+		if point >= len(session.state.Points) {
+			return 0, fmt.Errorf("session point index %d out of bounds", point)
+		}
+		return point, nil
+	}
+
+	i := len(session.state.Points) + point
+	if i < 0 {
+		return 0, fmt.Errorf("session point offset %d (index %d) out of bounds", point, i)
+	}
+	return i, nil
 }
 
 func (session *Session) Run(ctx Context, input string) error {
