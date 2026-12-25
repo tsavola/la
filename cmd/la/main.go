@@ -99,6 +99,7 @@ func main() {
 
 func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork, rewind string, cont, log bool) error {
 	var (
+		ctx     = context.Background()
 		session *la.Session
 		err     error
 	)
@@ -146,10 +147,10 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 	}
 
 	if log {
-		return session.WriteLogTo(os.Stdout)
+		return session.Log(ctx)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
 
 	if fork != "" {

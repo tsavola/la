@@ -45,6 +45,10 @@ const (
 	stdoutLimit       = 10000
 )
 
+var (
+	defaultPager = []string{"less", "--chop-long-lines", "--RAW-CONTROL-CHARS"}
+)
+
 type Agent struct {
 	Config
 	BTW bool
@@ -78,12 +82,20 @@ type Config struct {
 		InitScript string
 	}
 
+	Log struct {
+		Pager bool
+	}
+
 	Editor EditorConfig
 
 	Compression CompressionConfig
 
 	Glamour struct {
 		Style string
+	}
+
+	Pager struct {
+		Command []string
 	}
 }
 
@@ -874,6 +886,52 @@ loop:
 	return errors.Join(errs...)
 }
 
+func (session *Session) Log(ctx Context) error {
+	if len(session.Pager.Command) == 0 {
+		session.Pager.Command = defaultPager
+	}
+
+	if !session.Config.Log.Pager {
+		return session.WriteLogTo(os.Stdout)
+	}
+
+	cmd := exec.CommandContext(ctx, session.Pager.Command[0], session.Pager.Command[1:]...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if stdin != nil {
+			stdin.Close()
+		}
+	}()
+
+	kill := true
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		if kill {
+			cmd.Process.Kill()
+		}
+	}()
+
+	if err := session.WriteLogTo(stdin); err != nil {
+		return err
+	}
+
+	err = stdin.Close()
+	stdin = nil
+	kill = false
+	if err != nil {
+		return err
+	}
+
+	return cmd.Wait()
+}
+
 func (session *Session) WriteLogTo(w io.Writer) error {
 	messagePoints := make(map[int]int, len(session.state.Points)) // Message index mapped to point index.
 	for i, x := range session.state.Points {
@@ -900,7 +958,7 @@ func (session *Session) WriteLogTo(w io.Writer) error {
 
 		case item.OfFunctionCall != nil:
 			if item.OfFunctionCall.Name == "codemode" {
-				if _, err := getCodemodeExpressions(os.Stdout, item.OfFunctionCall.Arguments, &session.Config, -1, -1, -1); err != nil {
+				if _, err := getCodemodeExpressions(w, item.OfFunctionCall.Arguments, &session.Config, -1, -1, -1); err != nil {
 					return err
 				}
 			}
