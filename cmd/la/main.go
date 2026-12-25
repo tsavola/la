@@ -72,7 +72,7 @@ func main() {
 	flag.BoolVar(&cont, "c", false, "don't wait for input (continue without new message when no arguments supplied)")
 	flag.BoolVar(&history, "history", false, "print session inputs, outputs and tool calls")
 	flag.StringVar(&agent.Model.Name, "m", agent.Model.Name, "alias for -o model.name")
-	flag.StringVar(&agent.Reasoning.Effort, "r", agent.Reasoning.Effort, "alias for -o reasoning.effort")
+	flag.StringVar(&agent.Reasoning.Effort, "t", agent.Reasoning.Effort, "thinking mode; alias for -o reasoning.effort")
 
 	flagUsage := confi.FlagUsage(nil, &agent.Config)
 	flag.Usage = func() {
