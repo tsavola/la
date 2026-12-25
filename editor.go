@@ -29,7 +29,6 @@ type EditorConfig struct {
 	Filename string
 	History  int
 	Comment  string
-	Header   string
 }
 
 var lineStart = regexp.MustCompile(`(?m)^`)
