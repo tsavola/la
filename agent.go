@@ -833,7 +833,7 @@ loop:
 	return errors.Join(errs...)
 }
 
-func (session *Session) WriteHistoryTo(w io.Writer) error {
+func (session *Session) WriteLogTo(w io.Writer) error {
 	messagePoints := make(map[int]int, len(session.state.Points)) // Message index mapped to point index.
 	for i, x := range session.state.Points {
 		messagePoints[x.MessageCount] = i

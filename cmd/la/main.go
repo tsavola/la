@@ -56,7 +56,7 @@ func main() {
 		useSession string
 		sessionID  bool
 		cont       bool
-		history    bool
+		log        bool
 	)
 
 	flag.Var(confi.Assigner(&agent.Config), "o", "set config option (path.to.key=value)")
@@ -70,7 +70,7 @@ func main() {
 	flag.StringVar(&fork, "fork", "", "fork active session at specific point (index or negative offset)")
 	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
 	flag.BoolVar(&cont, "c", false, "don't wait for input (continue without new message when no arguments supplied)")
-	flag.BoolVar(&history, "history", false, "print session inputs, outputs and tool calls")
+	flag.BoolVar(&log, "l", false, "print log of session's inputs, outputs and tool calls")
 	flag.StringVar(&agent.Model.Name, "m", agent.Model.Name, "alias for -o model.name")
 	flag.StringVar(&agent.Reasoning.Effort, "t", agent.Reasoning.Effort, "thinking mode; alias for -o reasoning.effort")
 
@@ -89,13 +89,13 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, cont, history); err != nil {
+	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, cont, log); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", path.Base(os.Args[0]), err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork string, cont, history bool) error {
+func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork string, cont, log bool) error {
 	var (
 		session *la.Session
 		err     error
@@ -132,7 +132,7 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 	err = nil
 	if session == nil && !newSession {
 		session, err = agent.OpenActiveSession(".")
-		if err != nil && (cont || history || !errors.Is(err, la.ErrSessionNotFound)) {
+		if err != nil && (cont || log || !errors.Is(err, la.ErrSessionNotFound)) {
 			return err
 		}
 	}
@@ -143,8 +143,8 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 		}
 	}
 
-	if history {
-		return session.WriteHistoryTo(os.Stdout)
+	if log {
+		return session.WriteLogTo(os.Stdout)
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
