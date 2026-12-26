@@ -43,60 +43,9 @@ const (
 	stdoutLimit       = 10000
 )
 
-var (
-	defaultSBCL       = []string{"sbcl"}
-	defaultBubblewrap = []string{"bwrap"}
-	defaultPager      = []string{"less", "--chop-long-lines", "--RAW-CONTROL-CHARS"}
-)
-
 type Agent struct {
 	Config
 	BTW bool
-}
-
-type Config struct {
-	Verbosity int // -1 = quiet, 1 = verbose.
-	Unstyled  bool
-
-	Provider struct {
-		BaseURL string
-		APIKey  string
-		Headers []string
-	}
-
-	Model struct {
-		Name string
-	}
-
-	Reasoning struct {
-		Effort string
-	}
-
-	SBCL struct {
-		Command []string
-	}
-
-	Bubblewrap struct {
-		Command    []string
-		Options    []string
-		InitScript string
-	}
-
-	Log struct {
-		Pager bool
-	}
-
-	Editor EditorConfig
-
-	Compression CompressionConfig
-
-	Glamour struct {
-		Style string
-	}
-
-	Pager struct {
-		Command []string
-	}
 }
 
 type Session struct {
@@ -275,6 +224,12 @@ func setWorkdirSession(workdirStateDir string, sessionID uint64) error {
 	}
 
 	return os.WriteFile(stateFile, b, 0o600)
+}
+
+func NewAgent() *Agent {
+	return &Agent{
+		Config: DefaultConfig(),
+	}
 }
 
 func (agent *Agent) NewSession(workdir string) (*Session, error) {
@@ -582,13 +537,6 @@ func (session *Session) pointAsIndex(point int) (int, error) {
 }
 
 func (session *Session) Run(ctx Context, input string) error {
-	if len(session.SBCL.Command) == 0 {
-		session.SBCL.Command = defaultSBCL
-	}
-	if len(session.Bubblewrap.Command) == 0 {
-		session.Bubblewrap.Command = defaultBubblewrap
-	}
-
 	sandboxCoresDir, err := os.MkdirTemp(session.sandboxDir, "cores-*")
 	if err != nil {
 		return err
@@ -895,10 +843,6 @@ loop:
 }
 
 func (session *Session) Log(ctx Context) error {
-	if len(session.Pager.Command) == 0 {
-		session.Pager.Command = defaultPager
-	}
-
 	if !session.Config.Log.Pager {
 		return session.WriteLogTo(os.Stdout)
 	}

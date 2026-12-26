@@ -5,7 +5,6 @@ package la
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -24,6 +23,8 @@ const (
 	defaultEditorComment  = "; "
 )
 
+var defaultEditor = []string{"editor"}
+
 type EditorConfig struct {
 	Command  []string
 	Filename string
@@ -34,20 +35,6 @@ type EditorConfig struct {
 var lineStart = regexp.MustCompile(`(?m)^`)
 
 func (session *Session) MessageFromEditor(ctx Context) ([]byte, error) {
-	if len(session.Editor.Command) == 0 {
-		editor := os.Getenv("EDITOR")
-		if editor == "" {
-			return nil, errors.New("EDITOR environment variable not set")
-		}
-		session.Editor.Command = []string{editor}
-	}
-	if session.Editor.Filename == "" {
-		session.Editor.Filename = defaultEditorFilename
-	}
-	if session.Editor.Comment == "" {
-		session.Editor.Comment = defaultEditorComment
-	}
-
 	commentLine, err := regexp.Compile(`(?m)^[ \t]*` + regexp.QuoteMeta(strings.TrimSpace(session.Editor.Comment)) + `[^\n]*(?:\n|$)`)
 	if err != nil {
 		return nil, err

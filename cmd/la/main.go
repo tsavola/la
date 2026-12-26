@@ -39,7 +39,7 @@ func main() {
 		os.Setenv("XDG_CONFIG_HOME", os.ExpandEnv("${HOME}/.config"))
 	}
 
-	agent := &la.Agent{}
+	agent := la.NewAgent()
 
 	if err := confi.ReadFileIfExists(os.ExpandEnv(configFile), &agent.Config); err != nil {
 		fmt.Fprintln(os.Stderr, err)

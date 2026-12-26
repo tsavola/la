@@ -19,8 +19,6 @@ const (
 	compressedSuffix        = ".zst"
 )
 
-var defaultZstd = []string{"zstd"}
-
 type CompressionConfig struct {
 	Zstd struct {
 		Command []string
@@ -83,13 +81,6 @@ func listUncompressedCores(coresDir string, latestCore uint64) ([]uint64, error)
 }
 
 func compressCoreList(ctx Context, coresDir string, cores []uint64, config CompressionConfig) error {
-	if len(config.Zstd.Command) == 0 {
-		config.Zstd.Command = defaultZstd
-	}
-	if config.Zstd.Level == 0 {
-		config.Zstd.Level = defaultCompressionLevel
-	}
-
 	for _, core := range cores {
 		select {
 		case <-ctx.Done():
@@ -176,10 +167,6 @@ func linkOrDecompress(compressedCoresDir string, compressedCore uint64, destDir,
 }
 
 func decompress(compressedCoresDir string, compressedCore uint64, destDir, destFile string, config CompressionConfig) error {
-	if len(config.Zstd.Command) == 0 {
-		config.Zstd.Command = defaultZstd
-	}
-
 	tmp, err := os.MkdirTemp(destDir, ".decompress-*")
 	if err != nil {
 		return err
