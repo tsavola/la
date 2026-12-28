@@ -1,4 +1,7 @@
 ;; -*- lexical-binding: t -*-
+;;
+;; Copyright (c) 2026 Timo Savola
+;; SPDX-License-Identifier: BSD-3-Clause
 
 (require 'markdown-mode)
 
@@ -11,3 +14,5 @@
               comment-use-syntax nil))
 
 (add-to-list 'auto-mode-alist '("/la-message\\'" . la-message-mode))
+
+(provide 'la-message-mode)
