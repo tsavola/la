@@ -715,13 +715,19 @@ loop:
 		if err == nil {
 			session.recordUsage(response.RawJSON())
 		}
-
 		select {
 		case <-ctx.Done():
 			break loop
 		default:
 		}
 		if err != nil {
+			if apierr, ok := errors.AsType[*responses.Error](err); ok && apierr.Response != nil {
+				b, readerr := io.ReadAll(apierr.Response.Body)
+				b = bytes.TrimSpace(b)
+				if readerr == nil && len(b) > 0 {
+					err = fmt.Errorf("%w (%s)", err, string(b))
+				}
+			}
 			errs = append(errs, err)
 			break
 		}
