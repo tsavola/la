@@ -127,7 +127,13 @@ func compressCoreList(ctx Context, coresDir string, cores []uint64, config Compr
 			// Don't use ctx; break only between iterations.
 			cmd := exec.Command(config.Zstd.Command[0], append(slices.Clip(config.Zstd.Command[1:]), args...)...)
 			if b, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("%s%w", string(b), err)
+				os.Remove(compressed)
+				select {
+				case <-ctx.Done():
+					return nil
+				default:
+					return fmt.Errorf("%s%w", string(b), err)
+				}
 			}
 		} else if patchFrom != "" {
 			if _, err := os.Stat(patchFrom); err != nil {
@@ -204,6 +210,7 @@ func decompress(compressedCoresDir string, compressedCore uint64, destDir, destF
 
 		cmd := exec.Command(config.Zstd.Command[0], append(slices.Clip(config.Zstd.Command[1:]), args...)...)
 		if b, err := cmd.CombinedOutput(); err != nil {
+			os.Remove(object)
 			return fmt.Errorf("%s%w", string(b), err)
 		}
 
