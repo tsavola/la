@@ -19,4 +19,5 @@
 	   (report-to-stderr c)))
     (finish-output *standard-output*)
     (finish-output *error-output*)
+    (gc :full t)
     (save-lisp-and-die "/agent/cores/save")))

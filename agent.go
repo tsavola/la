@@ -123,8 +123,13 @@ var tools = []responses.ToolUnionParam{{
 	},
 }}
 
-//go:embed codemode.lisp
-var codemodeLisp []byte
+var (
+	//go:embed baseinit.lisp
+	baseinitLisp []byte
+
+	//go:embed codemode.lisp
+	codemodeLisp []byte
+)
 
 var (
 	newline    = regexp.MustCompile(`\n`)
@@ -657,9 +662,10 @@ func (session *Session) Run(ctx Context, input string) error {
 	client := openai.NewClient(options...)
 
 	if session.state.Core == 0 {
-		core := session.corePath(session.state.Core)
-		if _, err := os.Stat(core); errors.Is(err, os.ErrNotExist) {
-			cmd := exec.Command(session.SBCL.Command[0], append(slices.Clip(session.SBCL.Command[1:]), []string{"--noinform", "--eval", fmt.Sprintf("(save-lisp-and-die \"%s\")", core)}...)...)
+		if _, err := os.Stat(session.corePath(session.state.Core)); errors.Is(err, os.ErrNotExist) {
+			cmd := exec.Command(session.SBCL.Command[0], append(slices.Clip(session.SBCL.Command[1:]), []string{"--noinform", "--script", "/dev/stdin"}...)...)
+			cmd.Dir = session.coresDir
+			cmd.Stdin = bytes.NewBuffer(baseinitLisp)
 			cmd.Stderr = os.Stderr
 			if err := cmd.Run(); err != nil {
 				return err
