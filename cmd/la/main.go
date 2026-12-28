@@ -47,17 +47,18 @@ func main() {
 	}
 
 	var (
-		quiet      bool
-		verbose    bool
-		newSession bool
-		cloneCore  bool
-		cloneFull  bool
-		fork       string
-		rewind     string
-		useSession string
-		sessionID  bool
-		cont       bool
-		log        bool
+		quiet       bool
+		verbose     bool
+		newSession  bool
+		cloneCore   bool
+		cloneFull   bool
+		fork        string
+		rewind      string
+		useSession  string
+		sessionID   bool
+		cont        bool
+		log         bool
+		sessionName string
 	)
 
 	flag.Var(confi.Assigner(&agent.Config), "o", "set config option (path.to.key=value)")
@@ -73,6 +74,7 @@ func main() {
 	flag.BoolVar(&agent.BTW, "btw", false, "ephemeral clone; don't update session state")
 	flag.BoolVar(&cont, "c", false, "don't wait for input (continue without new message when no arguments supplied)")
 	flag.BoolVar(&log, "l", false, "print log of session's inputs, outputs and tool calls")
+	flag.StringVar(&sessionName, "name", "", "add alias for active session")
 	flag.StringVar(&agent.Model.Name, "m", agent.Model.Name, "alias for -o model.name")
 	flag.StringVar(&agent.Reasoning.Effort, "t", agent.Reasoning.Effort, "thinking mode; alias for -o reasoning.effort")
 
@@ -91,13 +93,13 @@ func main() {
 		agent.Verbosity++
 	}
 
-	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, rewind, cont, log); err != nil {
+	if err := main2(agent, useSession, sessionID, newSession, cloneCore, cloneFull, fork, rewind, cont, log, sessionName); err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", path.Base(os.Args[0]), err)
 		os.Exit(1)
 	}
 }
 
-func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork, rewind string, cont, log bool) error {
+func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore, cloneFull bool, fork, rewind string, cont, log bool, sessionName string) error {
 	var (
 		ctx     = context.Background()
 		session *la.Session
@@ -180,6 +182,15 @@ func main2(agent *la.Agent, useSession string, sessionID, newSession, cloneCore,
 	if cloneCore || cloneFull {
 		if err := session.Clone(ctx, cloneFull); err != nil {
 			return err
+		}
+	}
+
+	if sessionName != "" {
+		if err := session.AddName(sessionName); err != nil {
+			return err
+		}
+		if len(flag.Args()) == 0 && !cont {
+			return nil
 		}
 	}
 

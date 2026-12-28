@@ -417,6 +417,30 @@ func newSession(agent *Agent, sessionDir, workdir string) (*Session, error) {
 	}, nil
 }
 
+func (session *Session) AddName(name string) error {
+	realSessionsDir, err := filepath.EvalSymlinks(os.ExpandEnv(sessionsDir))
+	if err != nil {
+		return err
+	}
+
+	symlink, err := filepath.Abs(path.Join(realSessionsDir, name))
+	if err != nil {
+		return err
+	}
+
+	if path.Dir(symlink) != realSessionsDir || strings.ContainsRune(name, os.PathSeparator) || strings.HasPrefix(name, ".") {
+		return fmt.Errorf("bad session name: %q", name)
+	}
+
+	if _, err := os.Lstat(symlink); err == nil {
+		os.Remove(symlink)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+
+	return os.Symlink(stringID(session.ID), symlink)
+}
+
 func (session *Session) Clone(ctx Context, full bool) error {
 	if len(session.state.Points) == 0 {
 		return errors.New("session is empty")
