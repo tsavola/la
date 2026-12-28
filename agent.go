@@ -164,7 +164,26 @@ func getLatestID(dir string) (uint64, error) {
 	return maxID, nil
 }
 
-func findSessionID(sessionKey string) (uint64, error) {
+func findSessionID(workdirStateDir, sessionKey string) (uint64, error) {
+	if delta, err := strconv.Atoi(sessionKey); err == nil && delta < 0 {
+		state := new(WorkdirState)
+
+		if b, err := os.ReadFile(path.Join(workdirStateDir, workdirStateFile)); err == nil {
+			if err := json.Unmarshal(b, state); err != nil {
+				return 0, err
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
+		}
+
+		index := len(state.Sessions) - 1 + delta
+		if index < 0 {
+			return 0, fmt.Errorf("relative workdir session %d (index %d) out of bounds", delta, index)
+		}
+
+		sessionKey = strconv.FormatUint(state.Sessions[index], 10)
+	}
+
 	realSessionsDir, err := filepath.EvalSymlinks(os.ExpandEnv(sessionsDir))
 	if err != nil {
 		return 0, err
@@ -289,12 +308,12 @@ func (agent *Agent) OpenActiveSession(workdir string) (*Session, error) {
 }
 
 func (agent *Agent) OpenSession(workdir, sessionKey string) (*Session, error) {
-	sessionID, err := findSessionID(sessionKey)
+	workdir, workdirStateDir, err := getWorkdir(workdir)
 	if err != nil {
 		return nil, err
 	}
 
-	workdir, err = filepath.Abs(workdir)
+	sessionID, err := findSessionID(workdirStateDir, sessionKey)
 	if err != nil {
 		return nil, err
 	}
@@ -312,12 +331,12 @@ func (agent *Agent) OpenSession(workdir, sessionKey string) (*Session, error) {
 }
 
 func (agent *Agent) SetActiveSession(workdir, sessionKey string) error {
-	sessionID, err := findSessionID(sessionKey)
+	workdir, workdirStateDir, err := getWorkdir(workdir)
 	if err != nil {
 		return err
 	}
 
-	workdir, workdirStateDir, err := getWorkdir(workdir)
+	sessionID, err := findSessionID(workdirStateDir, sessionKey)
 	if err != nil {
 		return err
 	}
